@@ -764,15 +764,20 @@ class App:
         checks.pack(anchor="w", pady=(self.px(6), 0))
         v = self.opt_vars
         self._opt_entry(opts, "Patch", v["patch"], 7, "blank = latest")
-        self._opt_entry(opts, "Tabs", v["workers"], 3)
+        self._opt_entry(opts, "Tabs", v["workers"], 3, "Tabs: pages loaded at once, only used by the browser fallback")
         self._opt_entry(opts, "Min pick %", v["min_pick"], 4)
         if counters_mode:
             self._opt_entry(opts, "Min games", v["min_matches"], 5)
-        options = [("Remember my picks", self.remember, self._save_remembered)]
-        options += [(label, v[key], None) for key, label in (
-            ("cache", "Use saved results (24h)"), ("sound", "Sound when done"),
-            ("show_browser", "Show browser"), ("real_chrome", "Use my Chrome"))]
-        for label, var, command in options:
+        options = [("Remember my picks", self.remember, self._save_remembered), ("Sound when done", v["sound"], None),
+                   None,  # the rest only matters if the app has to fall back to loading u.gg's pages in a browser
+                   ("Reuse results (24h)", v["cache"], None), ("Show browser", v["show_browser"], None),
+                   ("Use my Chrome", v["real_chrome"], None)]
+        for option in options:
+            if option is None:
+                tk.Label(checks, text="Browser fallback:", fg=C["muted"], bg=C["panel"], font=self.f["small"]).pack(
+                    side="left", padx=(self.px(18), 0))
+                continue
+            label, var, command = option
             tk.Checkbutton(checks, text=label, variable=var, command=command, bg=C["panel"], fg=C["text"],
                            selectcolor=C["card"], activebackground=C["panel"], activeforeground=C["text"],
                            font=self.f["body"], highlightthickness=0, bd=0).pack(side="left", padx=(self.px(10), 0))
@@ -947,8 +952,8 @@ class App:
             return False, "Pick at least one champion"
         n = len(self.selected)
         if self.mode == "counters":
-            return True, f"{n} champion{'s' if n > 1 else ''} · ~60 pages each"
-        return True, f"{n} champion{'s' if n > 1 else ''} · ~{n * 60} pages"
+            return True, f"{n} champion{'s' if n > 1 else ''} · {n} download{'s' if n > 1 else ''} from u.gg"
+        return True, f"{n} champion{'s' if n > 1 else ''} · {n} download{'s' if n > 1 else ''} from u.gg"
 
     # ---------------------------------------------------------------- run
 
@@ -1024,7 +1029,7 @@ class App:
         line.pack(fill="x")
         self.time_lbl = tk.Label(line, text="", fg=C["gold"], bg=C["bg"], font=self.f["h2"], anchor="e")
         self.time_lbl.pack(side="right")
-        self.status_lbl = tk.Label(line, text="Opening u.gg (getting through Cloudflare can take a minute)…",
+        self.status_lbl = tk.Label(line, text="Getting data from u.gg…",
                                    fg=C["text"], bg=C["bg"], font=self.f["body"], anchor="w")
         self.status_lbl.pack(side="left", fill="x")
         self.eta = EtaTracker(len(self.selected) if self.mode == "counters" else 1)
@@ -1102,6 +1107,10 @@ class App:
             self._tick(reschedule=False)
         elif line.startswith("All ") and "saved results" in line:
             self.status_lbl.configure(text=line)
+        elif line.startswith(("Downloading ", "Reading u.gg")):
+            self.status_lbl.configure(text=line)
+        elif line.startswith("Falling back"):
+            self.status_lbl.configure(text="Loading u.gg's pages in a browser (slower; Cloudflare can take a minute)…")
         elif line.startswith("Scraping ") or line.startswith("Checking "):
             if line.startswith("Scraping "):
                 self.eta.new_phase()

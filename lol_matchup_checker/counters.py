@@ -182,6 +182,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--real-chrome", action="store_true", help="Use your installed Google Chrome.")
     p.add_argument("--browser-path", help="Path to a specific Chromium/Chrome executable.")
     p.add_argument("--no-block-ads", action="store_true", help="Don't block ad/tracker requests.")
+    p.add_argument("--scrape", action="store_true",
+                   help="Load u.gg's pages in a browser (the old, slower method) instead of reading its data files.")
     p.add_argument("--no-cache", action="store_true",
                      help="Scrape every page again instead of reusing results saved earlier on this patch.")
     p.add_argument("--cache-hours", type=float, default=24.0, metavar="HOURS",
@@ -197,23 +199,63 @@ def _quiet_tier_log(msg: str) -> None:
     print(msg)
 
 
-async def run(args: argparse.Namespace, collect: dict | None = None) -> int:
-    """`collect`, if given, receives the results (used by the GUI)."""
-    from .parsing import parse_tier_list_data
-    from .scraper import ScraperOptions, UggScraper
+async def _counters_from_data(args: argparse.Namespace, options, forced_lane):
+    """Fast method: the target's own u.gg data file has every opponent's win rate against it.
+    Raises DataUnavailable."""
+    from .ugg_data import UggData, best_lane
 
-    started = time.monotonic()
-    forced_lane = LANE_INPUTS[args.lane] if args.lane else None
-    options = ScraperOptions(
-        workers=max(1, args.workers), retries=max(1, args.retries), timeout_s=max(10, args.timeout),
-        headless=not args.show_browser, real_chrome=args.real_chrome, executable_path=args.browser_path,
-        block_ads=not args.no_block_ads, debug=args.debug, patch=args.patch,
-        min_pick_rate=max(0.0, args.min_pick_rate),
-        use_cache=not args.no_cache, cache_hours=max(0.0, args.cache_hours),
-    )
+    print("Reading u.gg's data files...")
+    data = UggData(options.patch)
+    await data.load()
     results: list[CounterResult] = []
+    for raw in args.champs:
+        resolved, _ = resolve_champions([raw], data.champion_names)
+        if not resolved:
+            print(f"\n'{raw}': not a champion name (typo?). Skipping.")
+            continue
+        target = resolved[0]
+        first = data.patch is None
+        print(f"\nDownloading {target}'s matchups...")
+        file = await data.matchups(target)
+        if first:
+            print(f"u.gg is showing data for patch {data.patch_label}.")
 
-    print(f"Patch: {args.patch}" if args.patch else "Patch: latest")
+        games = {lane: g for lane, g in file.games_by_lane().items() if g > 0}
+        if forced_lane:
+            lane = forced_lane
+        else:
+            lane, games = best_lane(file)
+            total = sum(games.values())
+            others = ", ".join(f"{l.value} {100.0 * g / total:.0f}%"
+                               for l, g in sorted(games.items(), key=lambda kv: -kv[1]) if l != lane)
+            print(f"{target} is played {lane.value} in {100.0 * games[lane] / total:.0f}% of games"
+                  + (f" (also: {others})" if others else "") + f". Finding {lane.value} counters "
+                  "(use --lane for another role).")
+        lane_games = games.get(lane, 0)
+        if lane_games == 0:
+            print(f"u.gg has no {lane.value} games for {target} on this patch. Skipping.")
+            continue
+        if lane_games < 1000:
+            print(f"Note: {target} has only {lane_games:,} {lane.value} games, results may be noisy.")
+
+        opponents = [o for o in file.opponents(lane) if o.name != target and o.pick_rate >= options.min_pick_rate]
+        print(f"Checking {len(opponents)} {lane.value} champions against {target} "
+              f"(pick rate >= {options.min_pick_rate}%)...")
+        matchups = [file.opponent_win_rate(lane, o.name) for o in opponents]
+        for i, m in enumerate(matchups, start=1):
+            print(f"[{i}/{len(matchups)}] {m.champ_playing} vs {target} : [{m.win_rate}%] WR, [{m.matches}] Matches")
+        result = CounterResult(target, lane, matchups, [])
+        results.append(result)
+        print(format_report(result, max(1, args.top), max(0, args.min_matches), data.patch_label))
+    return results, data.patch_label
+
+
+async def _counters_by_scraping(args: argparse.Namespace, options, forced_lane):
+    """The original method: u.gg's tier list + one browser page per matchup."""
+    from .parsing import parse_tier_list_data
+    from .scraper import UggScraper
+
+    results: list[CounterResult] = []
     async with UggScraper(options, log=_quiet_tier_log) as scraper:
         # Any tier-list page carries u.gg's data for all five roles.
         base_champs = await scraper.get_lane_champions(forced_lane or Lane.TOP)
@@ -282,6 +324,37 @@ async def run(args: argparse.Namespace, collect: dict | None = None) -> int:
             if failures:
                 print(f"{len(failures)} matchup(s) could not be scraped"
                       + ("." if args.debug else " (re-run with --debug to save their HTML)."))
+
+    return results, patch_label
+
+
+async def run(args: argparse.Namespace, collect: dict | None = None) -> int:
+    """`collect`, if given, receives the results (used by the GUI)."""
+    from .scraper import ScraperOptions
+
+    started = time.monotonic()
+    forced_lane = LANE_INPUTS[args.lane] if args.lane else None
+    options = ScraperOptions(
+        workers=max(1, args.workers), retries=max(1, args.retries), timeout_s=max(10, args.timeout),
+        headless=not args.show_browser, real_chrome=args.real_chrome, executable_path=args.browser_path,
+        block_ads=not args.no_block_ads, debug=args.debug, patch=args.patch,
+        min_pick_rate=max(0.0, args.min_pick_rate),
+        use_cache=not args.no_cache, cache_hours=max(0.0, args.cache_hours),
+    )
+
+    print(f"Patch: {args.patch}" if args.patch else "Patch: latest")
+    found = None
+    if not args.scrape:
+        from .ugg_data import DataUnavailable
+
+        try:
+            found = await _counters_from_data(args, options, forced_lane)
+        except DataUnavailable as exc:
+            print(f"Couldn't use u.gg's data files ({exc}).")
+            print("Falling back to loading u.gg's pages in a browser (slower)...")
+    if found is None:
+        found = await _counters_by_scraping(args, options, forced_lane)
+    results, patch_label = found
 
     if not results:
         print("Nothing found.")

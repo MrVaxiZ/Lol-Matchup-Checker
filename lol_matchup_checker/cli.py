@@ -51,6 +51,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="Use your installed Google Chrome instead of Scrapling's bundled Chromium.")
     gen.add_argument("--browser-path", help="Path to a specific Chromium/Chrome executable.")
     gen.add_argument("--no-block-ads", action="store_true", help="Don't block ad/tracker requests.")
+    gen.add_argument("--scrape", action="store_true",
+                     help="Load u.gg's pages in a browser (the old, slower method) instead of reading its data files.")
     gen.add_argument("--no-cache", action="store_true",
                      help="Scrape every page again instead of reusing results saved earlier on this patch.")
     gen.add_argument("--cache-hours", type=float, default=24.0, metavar="HOURS",
@@ -68,25 +70,50 @@ def cmd_alias() -> int:
     return 0
 
 
-async def cmd_gen(args: argparse.Namespace, collect: dict | None = None) -> int:
-    """`collect`, if given, receives the results (used by the GUI)."""
-    started = time.monotonic()
-    lane = LANE_INPUTS[args.lane]
-    options = ScraperOptions(
-        workers=max(1, args.workers),
-        retries=max(1, args.retries),
-        timeout_s=max(10, args.timeout),
-        headless=not args.show_browser,
-        real_chrome=args.real_chrome,
-        executable_path=args.browser_path,
-        block_ads=not args.no_block_ads,
-        debug=args.debug,
-        patch=args.patch,
-        min_pick_rate=max(0.0, args.min_pick_rate),
-        use_cache=not args.no_cache, cache_hours=max(0.0, args.cache_hours),
-    )
+async def _gen_from_data(args: argparse.Namespace, lane, options: ScraperOptions):
+    """Fast method: one u.gg data file per champion (see ugg_data.py). Raises DataUnavailable."""
+    from .ugg_data import UggData, lane_opponents, matchup_sheet
 
-    print(f"Patch: {args.patch}" if args.patch else "Patch: latest")
+    print("Reading u.gg's data files...")
+    data = UggData(options.patch)
+    await data.load()
+    my_champs, unknown = resolve_champions(args.champs, data.champion_names)
+    if unknown:
+        print("These champions were not recognized (typo?) and will be skipped:")
+        for name in unknown:
+            print(f" - {name}")
+    else:
+        print("All champions were recognized!")
+    if not my_champs:
+        print("Nothing to do: none of your champions were recognized. Run `alias` to see shortcuts.")
+        return 2
+    if "Shaco" in my_champs:
+        print("Shaco detected. Your teammates have been notified.")
+
+    files = []
+    for i, champ in enumerate(my_champs, start=1):
+        print(f"Downloading {champ}'s matchups ({i}/{len(my_champs)})...")
+        files.append((await data.matchups_many([champ]))[0])
+    print(f"u.gg is showing data for patch {data.patch_label}.")
+    for f in files:
+        if not f.rows.get(lane):
+            print(f"Note: u.gg has no {lane.value} games for {f.champion} on this patch.")
+
+    opponents = lane_opponents(files, lane, options.min_pick_rate)
+    for i, o in enumerate(opponents):
+        print(f"[{i}] Found champion : '{o.name}' (~{o.pick_rate:.2f}% pick rate, {o.games:,} games)")
+    print(f"Found total of [{len(opponents)}] {lane.value} champions with pick rate >= {options.min_pick_rate}%.")
+    lane_champs = [o.name for o in opponents]
+
+    matchups, failures = matchup_sheet(files, lane, lane_champs)
+    total = len(matchups) + len(failures)
+    for i, m in enumerate(matchups, start=1):
+        print(f"[{i}/{total}] {m.champ_playing} vs {m.champ_against} : [{m.win_rate}%] WR, [{m.matches}] Matches")
+    return my_champs, lane_champs, matchups, failures, data.patch_label
+
+
+async def _gen_by_scraping(args: argparse.Namespace, lane, options: ScraperOptions):
+    """The original method: u.gg's tier list + one browser page per matchup."""
     async with UggScraper(options) as scraper:
         lane_champs = await scraper.get_lane_champions(lane)
         if scraper.patch_shown and not scraper.patch_mismatch:
@@ -133,6 +160,43 @@ async def cmd_gen(args: argparse.Namespace, collect: dict | None = None) -> int:
             print("Shaco detected. Your teammates have been notified.")
 
         matchups, failures = await scraper.get_matchups(lane, lane_champs, my_champs)
+    return my_champs, lane_champs, matchups, failures, patch_label
+
+
+
+async def cmd_gen(args: argparse.Namespace, collect: dict | None = None) -> int:
+    """`collect`, if given, receives the results (used by the GUI)."""
+    started = time.monotonic()
+    lane = LANE_INPUTS[args.lane]
+    options = ScraperOptions(
+        workers=max(1, args.workers),
+        retries=max(1, args.retries),
+        timeout_s=max(10, args.timeout),
+        headless=not args.show_browser,
+        real_chrome=args.real_chrome,
+        executable_path=args.browser_path,
+        block_ads=not args.no_block_ads,
+        debug=args.debug,
+        patch=args.patch,
+        min_pick_rate=max(0.0, args.min_pick_rate),
+        use_cache=not args.no_cache, cache_hours=max(0.0, args.cache_hours),
+    )
+
+    print(f"Patch: {args.patch}" if args.patch else "Patch: latest")
+    result = None
+    if not args.scrape:
+        from .ugg_data import DataUnavailable
+
+        try:
+            result = await _gen_from_data(args, lane, options)
+        except DataUnavailable as exc:
+            print(f"Couldn't use u.gg's data files ({exc}).")
+            print("Falling back to loading u.gg's pages in a browser (slower)...")
+    if result is None:
+        result = await _gen_by_scraping(args, lane, options)
+    if isinstance(result, int):
+        return result
+    my_champs, lane_champs, matchups, failures, patch_label = result
 
     path = write_excel(args.out, my_champs, lane_champs, matchups, patch_label=patch_label)
     print(f"Excel saved to : \n'{path}'")
@@ -141,10 +205,10 @@ async def cmd_gen(args: argparse.Namespace, collect: dict | None = None) -> int:
                        failures=failures, patch=patch_label, excel=path)
 
     if failures:
-        print(f"{len(failures)} matchup(s) could not be scraped and are marked N/A:")
+        print(f"{len(failures)} matchup(s) have no data and are marked N/A:")
         for playing, against, reason in failures:
             print(f" - {playing} vs {against}: {reason}")
-        if not args.debug:
+        if args.scrape and not args.debug:
             print("Re-run with --debug to save the failing pages' HTML into ./debug.")
 
     elapsed = int(time.monotonic() - started)

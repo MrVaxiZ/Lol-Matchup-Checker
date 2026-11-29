@@ -37,7 +37,7 @@ cat <<EOF
 Download it, double-click it, done. No Python and nothing else to install.
 
 > [!NOTE]
-> - The first time you press **START**, the app downloads its browser (one time, about 150 MB).
+> - Reads u.gg's data directly: a full matchup sheet takes seconds.
 > - **"Windows protected your PC"?** Click **More info → Run anyway**. The app isn't code-signed.
 
 EOF

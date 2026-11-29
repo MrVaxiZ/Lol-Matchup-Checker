@@ -115,7 +115,7 @@ def test_full_run_with_fake_scraper(tmp_path, monkeypatch, capsys):
     FakeScraper.calls.clear()
 
     out = tmp_path / "Counters.xlsx"
-    assert counters.main(["robal", "--out", str(out)]) == 0
+    assert counters.main(["robal", "--scrape", "--out", str(out)]) == 0
 
     lane, targets, checked = FakeScraper.calls[0]
     assert lane == Lane.JG and targets == ["Kha'Zix"]  # role auto-detected from the tier data
@@ -130,7 +130,7 @@ def test_forced_lane(tmp_path, monkeypatch):
     from lol_matchup_checker import scraper
     monkeypatch.setattr(scraper, "UggScraper", FakeScraper)
     FakeScraper.calls.clear()
-    assert counters.main(["teemo", "--lane", "jg", "--no-excel"]) == 0
+    assert counters.main(["teemo", "--scrape", "--lane", "jg", "--no-excel"]) == 0
     assert FakeScraper.calls[0][0] == Lane.JG
 
 

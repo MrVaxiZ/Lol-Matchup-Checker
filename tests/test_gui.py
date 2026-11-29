@@ -32,7 +32,7 @@ def test_queue_writer_splits_lines():
 def test_job_runs_counters_and_returns_results(tmp_path, monkeypatch):
     monkeypatch.setattr(scraper, "UggScraper", FakeScraper)
     events = queue.Queue()
-    gui.Job("counters", ["Kha'Zix", "--out", str(tmp_path / "c.xlsx")], events).start()
+    gui.Job("counters", ["Kha'Zix", "--scrape", "--out", str(tmp_path / "c.xlsx")], events).start()
     items = drain(events)
     kind, code, collect, stopped = items[-1]
     assert (code, stopped) == (0, False)

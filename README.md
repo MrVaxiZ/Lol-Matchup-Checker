@@ -25,7 +25,7 @@
 1. Download **[LoL-Matchup-Checker.exe](https://github.com/MrVaxiZ/Lol-Matchup-Checker_v2/releases/latest/download/LoL-Matchup-Checker.exe)**.
 2. Double-click it.
 
-No Python and nothing else to install. The first time you press **START**, the app downloads the browser it needs (one time, about 150 MB) and shows the progress in its terminal.
+No Python and nothing else to install. A full matchup sheet takes seconds: the app reads u.gg's data directly.
 
 > **"Windows protected your PC"?** Click **More info → Run anyway**. Windows shows this for any app that isn't code-signed.
 
@@ -42,7 +42,7 @@ No Python and nothing else to install. The first time you press **START**, the a
 | **5. Read the results** | Click a rating like **D+** to highlight only those; click it again to show all. **Open Excel** opens the saved file. |
 
 - **Remember my picks** keeps your champions and settings for next time.
-- Results are saved, so running again on the same patch only loads what's new.
+- A full run takes seconds, and every run gets u.gg's latest numbers.
 - Excel files go to **Documents\LoL Matchup Checker**.
 
 ---
@@ -67,15 +67,15 @@ Matchups with few games (under 100 by default) are shown greyed out, because the
 ## ❓ FAQ
 
 <details>
-<summary><b>It's stuck on "Opening u.gg" / pages keep failing</b></summary>
+<summary><b>It says "Falling back to loading u.gg's pages in a browser"</b></summary>
 
-u.gg sits behind Cloudflare. Tick **Show browser** (or **Use my Chrome**) and/or lower **Tabs** to 2, then try again.
+The app normally reads u.gg's data files directly. If that fails (no internet, or u.gg changed something), it switches to the old, slower method: it loads u.gg's pages in a browser, which it downloads once (about 150 MB). That can get stuck at u.gg's Cloudflare check. If it does, tick **Show browser** (or **Use my Chrome**) and/or lower **Tabs** to 2, then try again.
 </details>
 
 <details>
 <summary><b>How do I get fresh numbers?</b></summary>
 
-Results are reused for 24 hours on the same patch. Untick **Use saved results** to scrape everything again.
+Every run downloads u.gg's latest data, so the numbers are always current. (In the slower browser mode, results are reused for 24 hours; untick **Use saved results** to load everything again.)
 </details>
 
 <details>
@@ -85,7 +85,7 @@ Results are reused for 24 hours on the same patch. Untick **Use saved results** 
 |---|---|
 | Excel files | `Documents\LoL Matchup Checker` |
 | Settings, saved results, champion icons | `%LOCALAPPDATA%\lol-matchup-checker` |
-| Browser (downloaded once) | `%LOCALAPPDATA%\ms-playwright` |
+| Browser (only if the fallback is ever used) | `%LOCALAPPDATA%\ms-playwright` |
 
 To remove everything, delete the .exe and those folders.
 </details>
@@ -115,7 +115,7 @@ Needs Python 3.10+.
 git clone https://github.com/MrVaxiZ/Lol-Matchup-Checker_v2
 cd Lol-Matchup-Checker_v2
 pip install -r requirements.txt
-scrapling install          # one-time browser download
+scrapling install          # optional: browser for the fallback mode
 ```
 
 Then double-click **`gui.cmd`**, or run `python -m lol_matchup_checker.gui`.
@@ -143,9 +143,10 @@ After `pip install -e .` the shortcuts `lol-matchup`, `lol-counters` and `lol-ma
 | `--lane` | `top`, `jg`, `mid`, `adc`, `sup` (counters: optional, auto-detected) | |
 | `--patch 26.18` | Data for a specific patch | latest |
 | `--min-pick-rate` | Only check opponents picked in at least this % of games | `0.5` |
-| `--workers` | Pages loaded in parallel; lower it if you get blocked | `4` |
-| `--no-cache` / `--cache-hours` | Ignore saved results / how long they stay fresh | `24` h |
-| `--show-browser` / `--real-chrome` | Help against Cloudflare | off |
+| `--workers` | *Browser method:* pages loaded in parallel; lower it if you get blocked | `4` |
+| `--scrape` | Use the old browser method instead of u.gg's data files | off |
+| `--no-cache` / `--cache-hours` | *Browser method:* ignore saved results / how long they stay fresh | `24` h |
+| `--show-browser` / `--real-chrome` | *Browser method:* help against Cloudflare | off |
 | `--out` | Excel file path | `Matchups.xlsx` / `Counters.xlsx` |
 | `--top` / `--min-matches` | *Counters:* how many to print / low-sample cutoff | `10` / `100` |
 | `--retries` / `--timeout` / `--debug` | Attempts per page / seconds per page / save failing pages to `./debug` | `3` / `60` / off |
@@ -164,10 +165,10 @@ The icon is drawn by `packaging/make_icon.py`. `"LoL Matchup Checker.exe" --self
 <details>
 <summary><b>How it works</b></summary>
 
-1. Opens the lane's u.gg tier list with [Scrapling](https://github.com/D4Vinci/Scrapling)'s stealth browser, which gets through Cloudflare. It reads the data embedded in the page: every champion in every role, with pick rates and the current patch.
-2. For each matchup it opens `u.gg/lol/champions/<enemy>/build/<lane>?opp=<champion>` and reads **Win Rate** and **Matches**. That page shows the enemy's win rate, so yours is `100 − value`.
-3. "A vs B" and "B vs A" are the same page seen from both sides, so each pair is loaded once. Results are saved per patch and lane and reused for 24 hours.
-4. Several browser tabs share one Cloudflare clearance and run in parallel.
+1. u.gg's website loads its numbers from JSON files on `stats2.u.gg`. There's one **matchups file per champion** per patch (about 3 MB), holding that champion's games against every opponent, for every region, rank and role. The app reads the world / Emerald+ part.
+2. A matchup sheet downloads one file per champion you play; a counter list downloads the enemy's file. Opponents below the pick-rate cutoff are left out, and *Auto* picks the role the champion plays most.
+3. Champion names come from Riot's Data Dragon. The files aren't documented: the format was decoded by checking it against numbers shown on u.gg's pages, and `tests/test_ugg_data.py` keeps that check.
+4. **Fallback:** if the files can't be read, the app opens u.gg's pages with [Scrapling](https://github.com/D4Vinci/Scrapling)'s stealth browser instead (one page per matchup, slower). Results from that mode are saved per patch and reused for 24 hours.
 </details>
 
 <details>
@@ -178,10 +179,11 @@ lol_matchup_checker/
 ├── gui.py        desktop app
 ├── cli.py        `gen` / `alias` commands (matchup sheet)
 ├── counters.py   counter finder
-├── scraper.py    u.gg scraping (Scrapling), retries, Cloudflare
+├── ugg_data.py   u.gg data files (fast mode)
+├── scraper.py    u.gg page scraping (fallback): Scrapling, retries, Cloudflare
 ├── parsing.py    reading u.gg pages
 ├── cache.py      saved results
-├── browser.py    first-run browser download
+├── browser.py    browser download for the fallback
 ├── excel.py      Excel export
 ├── models.py     ratings, champion names
 ├── data.py       lanes, aliases, URLs, patches

@@ -1,5 +1,6 @@
-# Run from source:  pip install -r requirements.txt  then  scrapling install  (one-time browser download)
+# Run from source:  pip install -r requirements.txt
+# Optional:  scrapling install  (browser for the fallback mode, only used if u.gg's data files can't be read)
 # Not needed for the .exe, which has everything built in.
-scrapling[fetchers]>=0.4.15   # u.gg scraping through Cloudflare (stealth browser)
+scrapling[fetchers]>=0.4.15   # fast downloads (curl_cffi) + the browser fallback through Cloudflare
 openpyxl>=3.1                 # Excel export
 Pillow>=10                    # sharp champion icons in the app (optional, the app works without it)

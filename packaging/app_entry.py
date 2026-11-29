@@ -27,6 +27,8 @@ def selftest() -> int:
     check("gui", lambda: __import__("lol_matchup_checker.gui", fromlist=["App"]) and None)
     check("scraper + scrapling stealth session",
           lambda: __import__("lol_matchup_checker.scraper", fromlist=["UggScraper"]).AsyncStealthySession.__name__)
+    check("u.gg data reader", lambda: __import__("lol_matchup_checker.ugg_data", fromlist=["UggData"]).UggData.__name__
+          and __import__("curl_cffi").__version__)
     check("excel (openpyxl)", lambda: __import__("openpyxl").__version__)
     check("icons (Pillow)", lambda: __import__("PIL").__version__)
 
@@ -43,7 +45,7 @@ def selftest() -> int:
     def browsers():
         from lol_matchup_checker.browser import browser_installed, use_shared_browser_folder
         folder = use_shared_browser_folder()
-        state = "installed" if browser_installed() else "not installed yet, downloads on first START"
+        state = "installed" if browser_installed() else "not installed; only downloaded if the browser fallback is needed"
         return f"{folder} ({state})"
 
     check("browser folder", browsers)
