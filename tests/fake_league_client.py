@@ -1,0 +1,190 @@
+"""A stand-in for the League client's local API, for tests and demos (no League needed).
+
+    client = FakeLeagueClient()          # plain HTTP; FakeLeagueClient(certfile=...) for HTTPS like the real one
+    client.start(); client.write_lockfile(folder)
+    client.set("phase", "ChampSelect"); client.set("session", {...})   # pushed to WebSocket subscribers
+
+Run it on its own to script a whole champ select against the desktop app:
+    python tests/fake_league_client.py <folder for the lockfile> [certfile]
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import socket
+import ssl
+import struct
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+URIS = {"phase": "/lol-gameflow/v1/gameflow-phase", "lobby": "/lol-lobby/v2/lobby", "session": "/lol-champ-select/v1/session"}
+EVENT_NAMES = {"phase": "OnJsonApiEvent_lol-gameflow_v1_gameflow-phase", "lobby": "OnJsonApiEvent_lol-lobby_v2_lobby",
+               "session": "OnJsonApiEvent_lol-champ-select_v1_session"}
+PASSWORD = "test-password"
+
+
+def _frame(text: str) -> bytes:
+    data = text.encode()
+    n = len(data)
+    head = b"\x81" + (bytes([n]) if n < 126 else (b"\x7e" + struct.pack(">H", n) if n < 65536 else b"\x7f" + struct.pack(">Q", n)))
+    return head + data
+
+
+class FakeLeagueClient:
+    def __init__(self, certfile: str | None = None, websocket: bool = True):
+        self.state = {"phase": "None", "lobby": None, "session": None}
+        self.subscribers: list[tuple[socket.socket, set[str]]] = []
+        self.lock = threading.Lock()
+        self.certfile, self.websocket = certfile, websocket
+        self.requests: list[str] = []
+        client = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                if self.headers.get("Authorization") != "Basic " + base64.b64encode(f"riot:{PASSWORD}".encode()).decode():
+                    return self._send(401, {"message": "bad auth"})
+                if self.headers.get("Upgrade", "").lower() == "websocket":
+                    return self._websocket() if client.websocket else self._send(404, {})
+                client.requests.append(self.path)
+                kind = next((k for k, uri in URIS.items() if uri == self.path), None)
+                if kind is None or client.state[kind] is None:
+                    return self._send(404, {"httpStatus": 404, "message": "not found"})
+                self._send(200, client.state[kind])
+
+            def _send(self, code, body):
+                data = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def _websocket(self):
+                accept = base64.b64encode(hashlib.sha1((self.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+                self.wfile.write(f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode())
+                self.wfile.flush()
+                topics: set[str] = set()
+                with client.lock:
+                    client.subscribers.append((self.connection, topics))
+                try:
+                    while True:
+                        b1, b2 = self.rfile.read(2)
+                        n = b2 & 0x7F
+                        if n == 126:
+                            n = struct.unpack(">H", self.rfile.read(2))[0]
+                        elif n == 127:
+                            n = struct.unpack(">Q", self.rfile.read(8))[0]
+                        mask = self.rfile.read(4)
+                        data = bytes(b ^ mask[i % 4] for i, b in enumerate(self.rfile.read(n)))
+                        if b1 & 0x0F == 8:
+                            break
+                        msg = json.loads(data)
+                        if msg[0] == 5:
+                            topics.add(msg[1])
+                except (OSError, ValueError):
+                    pass
+                finally:
+                    with client.lock:
+                        client.subscribers = [s for s in client.subscribers if s[0] is not self.connection]
+                self.close_connection = True
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        if certfile:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(certfile)
+            self.server.socket = ctx.wrap_socket(self.server.socket, server_side=True)
+        self.port = self.server.server_address[1]
+
+    def start(self) -> "FakeLeagueClient":
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return self
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        with self.lock:
+            for sock, _ in self.subscribers:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+
+    def write_lockfile(self, folder: Path) -> Path:
+        path = Path(folder) / "lockfile"
+        path.write_text(f"LeagueClient:1234:{self.port}:{PASSWORD}:{'https' if self.certfile else 'http'}")
+        return path
+
+    def subscribed(self, kind: str) -> bool:
+        with self.lock:
+            return any(EVENT_NAMES[kind] in topics for _s, topics in self.subscribers)
+
+    def set(self, kind: str, data) -> None:
+        self.state[kind] = data
+        event = [8, EVENT_NAMES[kind], {"data": data, "eventType": "Delete" if data is None else "Update", "uri": URIS[kind]}]
+        frame = _frame(json.dumps(event))
+        with self.lock:
+            for sock, topics in list(self.subscribers):
+                if EVENT_NAMES[kind] in topics:
+                    try:
+                        sock.sendall(frame)
+                    except OSError:
+                        pass
+
+
+# ------------------------------------------------------------------ a scripted ranked game
+
+def session(my_lane="jungle", allies=(), enemies=(), bans=(), my_ban=None):
+    """allies: [(position, championId, locked)], me = index 1; enemies: [championId or 0].
+    my_ban: None (no ban for you), 0 (you still have to ban) or the champion id you banned."""
+    my_team = [{"cellId": i, "assignedPosition": pos, "championId": cid if locked else 0,
+                "championPickIntent": 0 if locked else cid} for i, (pos, cid, locked) in enumerate(allies)]
+    their = [{"cellId": 5 + i, "assignedPosition": "", "championId": cid, "championPickIntent": 0} for i, cid in enumerate(enemies)]
+    actions = [[{"actorCellId": c["cellId"], "championId": c["championId"], "completed": True, "type": "pick"}]
+               for c in my_team + their if c["championId"]]
+    actions.append([{"actorCellId": 0, "championId": b, "completed": True, "type": "ban"} for b in bans])
+    if my_ban is not None:
+        actions.append([{"actorCellId": 1, "championId": my_ban, "completed": bool(my_ban), "isInProgress": not my_ban, "type": "ban"}])
+    return {"localPlayerCellId": 1, "myTeam": my_team, "theirTeam": their, "actions": actions,
+            "bans": {"myTeamBans": [], "theirTeamBans": []}, "timer": {"phase": "BAN_PICK"}}
+
+
+# Garen 86, Lee Sin 64, Jarvan IV 59, Kha'Zix 121, Yasuo 157, Ahri 103, Jinx 222, Thresh 412, Darius 122, Kai'Sa 145, Lulu 117, Sylas 517
+ALLIES_START = [("top", 86, False), ("jungle", 0, False), ("middle", 103, False), ("bottom", 222, False), ("utility", 412, False)]
+
+
+def script(client: FakeLeagueClient, pace: float = 1.0):
+    step = lambda s: time.sleep(s * pace)  # noqa: E731
+    client.set("phase", "Lobby")
+    client.set("lobby", {"localMember": {"firstPositionPreference": "JUNGLE", "secondPositionPreference": "TOP"}})
+    step(3)
+    client.set("phase", "Matchmaking")
+    step(3)
+    client.set("phase", "ChampSelect")
+    client.set("session", session(allies=ALLIES_START, bans=(157, 121)))
+    step(3)
+    allies = [("top", 86, True), ("jungle", 59, False), ("middle", 103, False), ("bottom", 222, False), ("utility", 412, False)]
+    client.set("session", session(allies=allies, enemies=(0, 0, 145, 0, 0), bans=(157, 121)))
+    step(3)
+    client.set("session", session(allies=allies, enemies=(0, 0, 145, 117, 0), bans=(157, 121)))
+    step(3)
+    client.set("session", session(allies=allies, enemies=(266, 0, 145, 117, 0), bans=(157, 121)))  # Aatrox
+    step(3)
+    client.set("session", session(allies=allies, enemies=(266, 122, 145, 117, 0), bans=(157, 121)))  # Darius
+    step(20)
+
+
+if __name__ == "__main__":
+    c = FakeLeagueClient(certfile=sys.argv[2] if len(sys.argv) > 2 else None).start()
+    print("lockfile:", c.write_lockfile(Path(sys.argv[1])), flush=True)
+    while True:
+        script(c)

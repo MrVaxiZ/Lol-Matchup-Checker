@@ -29,6 +29,8 @@ def selftest() -> int:
           lambda: __import__("lol_matchup_checker.scraper", fromlist=["UggScraper"]).AsyncStealthySession.__name__)
     check("u.gg data reader", lambda: __import__("lol_matchup_checker.ugg_data", fromlist=["UggData"]).UggData.__name__
           and __import__("curl_cffi").__version__)
+    check("live champ select", lambda: __import__("lol_matchup_checker.live_gui", fromlist=["LiveScreen"]).LiveScreen.__name__
+          and __import__("ssl").OPENSSL_VERSION)
     check("excel (openpyxl)", lambda: __import__("openpyxl").__version__)
     check("icons (Pillow)", lambda: __import__("PIL").__version__)
 

@@ -79,10 +79,10 @@ class Opponent:
 class MatchupFile:
     """One champion's matchups for world / Emerald+, per role."""
 
-    def __init__(self, champion: str, raw: dict, names_by_id: dict[int, str]):
+    def __init__(self, champion: str, raw: dict, names_by_id: dict[int, str], rank: str = EMERALD_PLUS):
         self.champion = champion
         try:
-            ranks = raw[WORLD][EMERALD_PLUS]
+            ranks = raw[WORLD][rank]
         except (KeyError, TypeError) as exc:
             raise DataUnavailable(f"unexpected data format for {champion} (no world / Emerald+ block)") from exc
         self.rows: dict[Lane, dict[str, tuple[int, int]]] = {}  # lane -> opponent name -> (opponent wins, games)

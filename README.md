@@ -41,6 +41,32 @@ No Python and nothing else to install. A full matchup sheet takes seconds: the a
 | **4. Press START** | Watch the progress, the time left and the log. **Stop** cancels the run. |
 | **5. Read the results** | Click a rating like **D+** to highlight only those; click it again to show all. **Open Excel** opens the saved file. |
 
+### ◉ Live champ select
+
+Open **Live champ select** and leave the app running next to League. It connects to the League client by
+itself, sees the role you queued for or were given, and shows **your best pick from your pool** the moment
+your lane opponent locks in. You don't need to type anything.
+
+- **Your pool:** add the champions you play for each role once. The app keeps them.
+- **Who's your lane opponent?** The enemy team's roles aren't shown in champ select, so the app works them
+  out from what each champion is usually played as, and no two enemies can share a lane. For example,
+  Darius is usually top, but if Aatrox already locked in, Darius is probably the jungler. It shows how sure it is.
+  If you know better (say Aatrox is the one jungling), **click Aatrox** in the enemy team: everything switches to
+  that matchup. Click him again to go back to the automatic guess.
+- **Ban suggestion:** while you still have to ban, it suggests the champions your pool does worst against,
+  counting how often each one is picked (a counter nobody plays isn't worth a ban). The first time, it asks
+  whether to keep showing it. You can turn it on or off later under **⚙ Options**.
+- **Banned or taken** champions in your pool are greyed out. Your current pick is highlighted.
+- **Best counters** lists anyone who beats your opponent; ★ marks the champions in your pool.
+- **Fast:** while you're in the lobby or in queue, it already loads u.gg's data for your role and pool, and
+  keeps a copy on disk. When your opponent locks in, it only looks the answer up in memory. The screen
+  shows how long that took (about 15–20 ms).
+- **⚙ Options:** bring the window to the front when your opponent locks in, keep it always on top, show ban
+  suggestions. When champ select starts, the app switches to this screen by itself.
+- Not sure what a number means? Hover the small **?** next to it.
+- It only **reads** champ select through the client's own local connection. It never clicks or types anything
+  in League.
+
 - **Remember my picks** keeps your champions and settings for next time.
 - A full run takes seconds, and every run gets u.gg's latest numbers.
 - Excel files go to **Documents\LoL Matchup Checker**.
@@ -84,10 +110,19 @@ Every run downloads u.gg's latest data, so the numbers are always current. (In t
 | What | Where |
 |---|---|
 | Excel files | `Documents\LoL Matchup Checker` |
-| Settings, saved results, champion icons | `%LOCALAPPDATA%\lol-matchup-checker` |
+| Settings, saved results, champion icons, live data | `%LOCALAPPDATA%\lol-matchup-checker` |
 | Browser (only if the fallback is ever used) | `%LOCALAPPDATA%\ms-playwright` |
 
 To remove everything, delete the .exe and those folders.
+</details>
+
+<details>
+<summary><b>Live champ select says "League client not running"</b></summary>
+
+The app finds League through the `lockfile` that the client writes into its install folder while it runs. It
+checks Riot's record of where League is installed, then the usual folders. If League is somewhere unusual, it
+reads the address from the running client instead, which takes a second. If it still can't find it, set the
+environment variable `LMC_LEAGUE_DIR` to your League folder (the one with `LeagueClient.exe`).
 </details>
 
 <details>

@@ -86,10 +86,21 @@ class Settings:
         return bool(self.data.get("remember", False))
 
     def save(self, remember: bool, picks: dict | None = None, options: dict | None = None) -> None:
+        live = self.data.get("live")
         self.data = {"remember": remember}
         if remember:
             self.data["picks"] = picks or {}
             self.data["options"] = options or {}
+        if live:
+            self.data["live"] = live
+        self._write()
+
+    def save_live(self, live: dict) -> None:
+        """The live screen's pools and options (always kept: they're the whole point of that screen)."""
+        self.data["live"] = live
+        self._write()
+
+    def _write(self) -> None:
         try:
             self.path.write_text(json.dumps(self.data, indent=2, ensure_ascii=False), encoding="utf-8")
         except OSError:
@@ -144,7 +155,7 @@ class ChampionCatalog:
                 path = cached[-1]
                 self.version = path.stem.split("_", 1)[1]
             data = json.loads(path.read_text(encoding="utf-8"))["data"]
-            self.champions = sorted(({"id": c["id"], "name": c["name"]} for c in data.values()),
+            self.champions = sorted(({"id": c["id"], "name": c["name"], "key": int(c["key"])} for c in data.values()),
                                     key=lambda c: c["name"].lower())
         except Exception as exc:
             self.events.put(("catalog_error", f"Couldn't load the champion list from Riot ({exc})."))
@@ -479,6 +490,8 @@ class App:
         self.catalog_error: str | None = None
         self.job: Job | None = None
         self.mode = "counters"
+        self.live = None  # live champ select state (created when that screen is first opened)
+        self.live_screen = None
         # each screen keeps its own picks: counters targets vs. the champions you play
         self.sel_by_mode: dict[str, list[str]] = {"counters": [], "matchups": []}
         self.lane_by_mode: dict[str, str | None] = {"counters": "auto", "matchups": None}
@@ -524,6 +537,8 @@ class App:
         self.screen.pack(fill="both", expand=True)
         self.catalog.start()
         self.show_home()
+        if self.settings.data.get("live", {}).get("on_top"):
+            root.attributes("-topmost", True)
         root.after(50, self._poll)
         root.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -586,6 +601,8 @@ class App:
                 kind = event[0]
                 if kind == "catalog":
                     self.champions = event[1]
+                    if self.live_screen:
+                        self.live_screen.redraw()
                     if hasattr(self, "grid_frame") and self.grid_frame.winfo_exists():
                         self._build_tiles()
                 elif kind == "catalog_error":
@@ -603,6 +620,17 @@ class App:
                     self._job_done(*event[1:])
         except queue.Empty:
             pass
+        if self.live and not self.live_screen:  # live screen closed: keep following the client anyway
+            try:
+                while True:
+                    kind, data, at = self.live.q.get_nowait()
+                    if kind != "data":
+                        self.live.handle(kind, data, at)
+                    if kind == "session" and data and not self.running:
+                        self.show_live()  # champ select started: jump to the live screen
+                        break
+            except queue.Empty:
+                pass
         self.root.after(50, self._poll)
 
     # ---------------------------------------------------------------- remembered picks
@@ -636,6 +664,8 @@ class App:
 
     def _on_close(self) -> None:
         self._save_remembered()
+        if self.live:
+            self.live.stop()
         if self.job:
             self.job.stop()
             self.root.after(1500, self.root.destroy)  # give the browser a moment to close
@@ -644,7 +674,12 @@ class App:
 
     # ---------------------------------------------------------------- home
 
+    def show_live(self) -> None:
+        from .live_gui import LiveScreen
+        self.live_screen = LiveScreen(self)
+
     def show_home(self) -> None:
+        self.live_screen = None
         self._clear()
         wrap = tk.Frame(self.screen, bg=C["bg"])
         wrap.place(relx=0.5, rely=0.45, anchor="center")
@@ -663,6 +698,8 @@ class App:
                         "Pick an enemy champion.\nSee who beats it, best first.", lambda: self.show_setup("counters"))
         self._home_card(cards, "▦", "Matchup sheet",
                         "Pick the champions you play.\nSee how each does vs every laner.", lambda: self.show_setup("matchups"))
+        self._home_card(cards, "◉", "Live champ select",
+                        "Reads champ select from League.\nYour best pick the moment\nyour opponent locks in.", self.show_live)
 
     def _home_card(self, parent, glyph, title, text, command) -> None:
         card = tk.Frame(parent, bg=C["card"], width=self.px(300), height=self.px(220), cursor="hand2",

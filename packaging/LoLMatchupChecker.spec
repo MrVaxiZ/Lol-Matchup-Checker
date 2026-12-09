@@ -15,7 +15,7 @@ for package in ("patchright", "scrapling", "browserforge", "apify_fingerprint_da
     binaries += b
     hiddenimports += h
 datas += collect_data_files("lol_matchup_checker")  # window icon
-hiddenimports += ["lol_matchup_checker.gui", "lol_matchup_checker.cli", "lol_matchup_checker.counters",
+hiddenimports += ["lol_matchup_checker.gui", "lol_matchup_checker.live_gui", "lol_matchup_checker.live", "lol_matchup_checker.lcu", "lol_matchup_checker.cli", "lol_matchup_checker.counters",
                   "lol_matchup_checker.ugg_data"]
 
 a = Analysis(
