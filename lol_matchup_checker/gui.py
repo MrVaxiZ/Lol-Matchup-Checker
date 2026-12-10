@@ -1249,7 +1249,7 @@ class App:
     def _legend(self, parent) -> None:
         row = tk.Frame(parent, bg=C["bg"])
         row.pack(fill="x", pady=(self.px(8), 0))
-        for rating, label in (("-", "< 49%"), ("S", "49–51"), ("+", "51–53"), ("D", "53–55"), ("D+", "55–60"), ("UD", "60%+")):
+        for rating, label in (("D", "< 49%"), ("C", "49–51 skill matchup"), ("B", "51–53"), ("A", "53–55"), ("S", "55–60"), ("S+", "60%+")):
             fill, font = RATING_STYLES[rating]
             ring = tk.Frame(row, bg=C["bg"], padx=self.px(2), pady=self.px(2), cursor="hand2")
             ring.pack(side="left")

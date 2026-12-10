@@ -39,7 +39,7 @@ No Python and nothing else to install. A full matchup sheet takes seconds: the a
 | **2. Pick a lane** | Top, Jungle, Mid, ADC or Support. *Counters* also has **Auto** (the role the champion is played in most). |
 | **3. Pick champions** | Click the icons, or type to search (`j4`, `robal`, `ksante` work too) and press **Enter**. |
 | **4. Press START** | Watch the progress, the time left and the log. **Stop** cancels the run. |
-| **5. Read the results** | Click a rating like **D+** to highlight only those; click it again to show all. **Open Excel** opens the saved file. |
+| **5. Read the results** | Click a grade like **S** to highlight only those; click it again to show all. **Open Excel** opens the saved file. |
 
 ### ◉ Live champ select
 
@@ -79,12 +79,12 @@ Your win rate in the matchup:
 
 | Rating | Meaning | Win rate |
 |:---:|---|:---:|
-| 🟥 `-` | Don't pick | below 49% |
-| 🟨 `S` | Skill matchup | 49–51% |
-| 🟩 `+` | Good pick | 51–53% |
-| 🟢 `D` | Distinguished | 53–55% |
-| 🔵 `D+` | Distinguished plus | 55–60% |
-| 🟣 `UD` | Ultra distinguished | 60%+ |
+| 🟣 `S+` | Best possible pick | 60%+ |
+| 🔵 `S` | Great pick | 55–60% |
+| 🟢 `A` | Good pick | 53–55% |
+| 🟩 `B` | Slight edge | 51–53% |
+| 🟨 `C` | Skill matchup: even, it comes down to who plays better | 49–51% |
+| 🟥 `D` | Don't pick | below 49% |
 
 Matchups with few games (under 100 by default) are shown greyed out, because there isn't enough data to trust them.
 

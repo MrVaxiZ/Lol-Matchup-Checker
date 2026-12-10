@@ -7,19 +7,22 @@ from dataclasses import dataclass, field
 from .data import CHAMP_ALIASES, champion_slug
 
 
+RATING_ORDER = ("D", "C", "B", "A", "S", "S+")  # worst to best, like League's grades
+
+
 def rate(win_rate: float) -> str:
-    """Same thresholds as the original tool (see README legend)."""
+    """Your win rate in the matchup as a League-style grade (see README legend)."""
     if win_rate < 49.0:
-        return "-"
-    if win_rate <= 51.0:
-        return "S"
-    if win_rate < 53.0:
-        return "+"
-    if win_rate < 55.0:
         return "D"
+    if win_rate <= 51.0:
+        return "C"
+    if win_rate < 53.0:
+        return "B"
+    if win_rate < 55.0:
+        return "A"
     if win_rate < 60.0:
-        return "D+"
-    return "UD"
+        return "S"
+    return "S+"
 
 
 @dataclass

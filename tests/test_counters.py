@@ -74,7 +74,7 @@ def test_counters_excel(tmp_path):
     ws = load_workbook(out)["Kha'Zix jungle"]
     assert ws["A1"].value == "Counters vs Kha'Zix (jungle) - Patch 26.23"
     rows = [[c.value for c in row[:5]] for row in ws.iter_rows(min_row=4)]
-    assert rows == [[1, "Elise", 54.2, 800, "D"], [None, "Rammus", 70.0, 20, "UD"],
+    assert rows == [[1, "Elise", 54.2, 800, "A"], [None, "Rammus", 70.0, 20, "S+"],
                     [None, "Lee Sin", "N/A", "N/A", "N/A"]]
     assert ws["E4"].fill.start_color.rgb.endswith("008000")
 

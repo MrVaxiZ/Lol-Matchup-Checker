@@ -46,7 +46,7 @@ def test_matchup_url_points_path_at_opponent():
 
 @pytest.mark.parametrize(
     "wr,rating",
-    [(48.99, "-"), (49.0, "S"), (51.0, "S"), (51.01, "+"), (53.0, "D"), (55.0, "D+"), (59.99, "D+"), (60.0, "UD")],
+    [(48.99, "D"), (49.0, "C"), (51.0, "C"), (51.01, "B"), (53.0, "A"), (55.0, "S"), (59.99, "S"), (60.0, "S+")],
 )
 def test_rating_thresholds(wr, rating):
     assert rate(wr) == rating
@@ -94,8 +94,8 @@ def test_excel_layout(tmp_path):
     rows = [[c.value for c in r] for r in ws.iter_rows(min_row=3)]
     assert rows == [
         ["Darius", "N/A", "N/A"],  # Vladimir vs Darius not scraped -> N/A, Darius vs Darius -> N/A
-        ["Garen", "+", "UD"],
-        ["Vladimir", "-", "N/A"],
+        ["Garen", "B", "S+"],
+        ["Vladimir", "D", "N/A"],
     ]
     assert ws["B4"].fill.start_color.rgb.endswith("ADFF2F")
 

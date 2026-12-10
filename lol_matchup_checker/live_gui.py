@@ -27,8 +27,8 @@ NEWS = "<<LeagueNews>>"
 
 HELP = {
     "order": "Best first. A win rate from few games is mostly luck, so it counts less: 58% over 100 games can rank "
-             "below 56% over 2,000.\n\nBadges (win rate):\n–  under 49%      S  49–51      +  51–53\n"
-             "D  53–55        D+  55–60      UD  60%+",
+             "below 56% over 2,000.\n\nGrades (your win rate):\nS+  60%+       S  55–60       A  53–55\n"
+             "B  51–53       C  49–51       D  under 49%\n\nC is a skill matchup: even, it comes down to who plays better.",
     "usual": "How this champion does in this matchup compared with how it usually does in the lane.\n\n"
              "+8.9 = 8.9 points better than usual: the matchup itself suits it, it's not just a strong champion.",
     "roles": "Champ select doesn't show the enemy's roles, so they're guessed from what each champion is usually "

@@ -16,12 +16,12 @@ NA = "N/A"
 
 # rating -> (fill colour, font colour); same colours as the old XLColor values
 RATING_STYLES: dict[str, tuple[str, str]] = {
-    "-": ("F0004D", "000000"),   # RedNcs
-    "S": ("FFFF00", "000000"),   # Yellow
-    "+": ("ADFF2F", "000000"),   # GreenYellow
-    "D": ("008000", "FFFFFF"),   # Green
-    "D+": ("0000FF", "FFFFFF"),  # Blue
-    "UD": ("800080", "FFFFFF"),  # Purple
+    "D": ("F0004D", "000000"),   # RedNcs     under 49%
+    "C": ("FFFF00", "000000"),   # Yellow     49-51%
+    "B": ("ADFF2F", "000000"),   # GreenYellow 51-53%
+    "A": ("008000", "FFFFFF"),   # Green      53-55%
+    "S": ("0000FF", "FFFFFF"),   # Blue       55-60%
+    "S+": ("800080", "FFFFFF"),  # Purple     60%+
     NA: ("000000", "FFFFFF"),    # Black
 }
 
