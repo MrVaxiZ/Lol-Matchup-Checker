@@ -31,23 +31,26 @@ def selftest() -> int:
           and __import__("curl_cffi").__version__)
     check("live champ select", lambda: __import__("lol_matchup_checker.live_gui", fromlist=["LiveScreen"]).LiveScreen.__name__
           and __import__("ssl").OPENSSL_VERSION)
+    check("updates", lambda: __import__("lol_matchup_checker.update_gui", fromlist=["Updates"]).Updates.__name__)
     check("excel (openpyxl)", lambda: __import__("openpyxl").__version__)
     check("icons (Pillow)", lambda: __import__("PIL").__version__)
 
     def driver():
-        from patchright._impl._driver import compute_driver_executable
-        parts = compute_driver_executable()
-        parts = parts if isinstance(parts, (tuple, list)) else (parts,)
-        missing = [str(p) for p in parts if not Path(p).exists()]
-        if missing:
-            raise FileNotFoundError(", ".join(missing))
-        return "found"
+        from lol_matchup_checker.browser import driver_download, driver_version, find_driver
+        folder = find_driver()
+        if folder:
+            return f"found in {folder}"
+        try:
+            info = driver_download()  # RuntimeError (= a real problem) if PyPI doesn't have this version
+        except (OSError, ValueError) as exc:
+            return f"not needed yet; couldn't check the download ({exc})"
+        return f"patchright {driver_version()}, downloaded if the browser fallback is needed ({info['size'] / 1e6:.0f} MB)"
 
-    check("browser driver bundled", driver)
+    check("browser driver", driver)
     def browsers():
-        from lol_matchup_checker.browser import browser_installed, use_shared_browser_folder
+        from lol_matchup_checker.browser import browser_installed, find_driver, use_shared_browser_folder
         folder = use_shared_browser_folder()
-        state = "installed" if browser_installed() else "not installed; only downloaded if the browser fallback is needed"
+        state = "installed" if find_driver() and browser_installed() else "not installed; only downloaded if the browser fallback is needed"
         return f"{folder} ({state})"
 
     check("browser folder", browsers)

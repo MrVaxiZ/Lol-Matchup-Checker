@@ -239,6 +239,17 @@ class LiveData:
         self._jobs: dict[str, Future] = {}
         self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="ugg")
 
+    def set_names(self, names_by_id: dict[int, str]) -> bool:
+        """Use a newer champion list. Files read with the old names are read again from disk."""
+        if names_by_id == self.names_by_id:
+            return False
+        with self._lock:
+            self.names_by_id = dict(names_by_id)
+            self.ids_by_name = {n: i for i, n in self.names_by_id.items()}
+            self.files.clear()
+            self._jobs = {k: j for k, j in self._jobs.items() if not k.startswith("file:")}
+        return True
+
     # ---- disk cache (only the slice we use)
 
     def _read(self, name: str) -> tuple[object, float] | None:

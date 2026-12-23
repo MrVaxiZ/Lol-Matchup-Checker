@@ -1,0 +1,201 @@
+"""Finding, checking and installing a newer release, and when the pop-up may show."""
+
+import hashlib
+import io
+import json
+import types
+import urllib.error
+
+import pytest
+
+pytest.importorskip("tkinter")
+
+from lol_matchup_checker import update_gui, updater  # noqa: E402
+
+NEW_EXE = b"MZ" + b"new version" * 50_000
+
+
+def github(version="2.1.6", exe=NEW_EXE, **asset):
+    """What GitHub's API answers (same fields as for the real v2.1.5)."""
+    base = f"https://github.com/MrVaxiZ/Lol-Matchup-Checker/releases/download/v{version}/{updater.ASSET}"
+    return {"tag_name": f"v{version}", "draft": False, "prerelease": False,
+            "html_url": f"https://github.com/MrVaxiZ/Lol-Matchup-Checker/releases/tag/v{version}",
+            "assets": [{"name": updater.ASSET, "size": len(exe), "state": "uploaded",
+                        "digest": "sha256:" + hashlib.sha256(exe).hexdigest(), "browser_download_url": base, **asset}]}
+
+
+@pytest.fixture
+def web(monkeypatch):
+    """web(answer) makes the updater get `answer` (bytes, dict or an exception) from the internet."""
+    asked = []
+
+    def serve(*answers):
+        queue = list(answers)
+
+        def open_(url, timeout):
+            asked.append(url)
+            answer = queue.pop(0) if len(queue) > 1 else queue[0]
+            if isinstance(answer, Exception):
+                raise answer
+            return io.BytesIO(json.dumps(answer).encode() if isinstance(answer, dict) else answer)
+        monkeypatch.setattr(updater, "_open", open_)
+        return asked
+    return serve
+
+
+@pytest.mark.parametrize("new,old,newer", [("2.1.6", "2.1.5", True), ("2.1.5", "2.1.5", False), ("2.1.4", "2.1.5", False),
+                                           ("2.1.10", "2.1.9", True), ("3", "2.9.9", True), ("2.1", "2.1.0", False), ("beta", "2.1", False)])
+def test_is_newer(new, old, newer):
+    assert updater.is_newer(new, old) is newer
+
+
+def test_find_update(web):
+    asked = web(github())
+    release = updater.find_update("2.1.5")
+    assert release.version == "2.1.6" and release.size == len(NEW_EXE)
+    assert updater.find_update("2.1.6") is None
+    assert asked[0] == "https://api.github.com/repos/MrVaxiZ/Lol-Matchup-Checker/releases/latest"
+
+
+def test_find_update_after_a_repo_rename(web):
+    asked = web(urllib.error.HTTPError("u", 404, "Not Found", None, None), github())
+    assert updater.find_update("2.1.5").version == "2.1.6" and len(asked) == 2
+
+
+@pytest.mark.parametrize("data", [
+    {**github(), "assets": []},  # published, but the .exe isn't uploaded yet
+    {**github(), "draft": True}, {**github(), "prerelease": True}, {**github(), "tag_name": "nightly"},
+    github(digest=None),  # nothing to check the download against
+    github(browser_download_url="https://evil.example/LoL-Matchup-Checker.exe"), {},
+])
+def test_unusable_releases_are_ignored(data):
+    assert updater.read_release(data) is None
+
+
+@pytest.fixture
+def exe(tmp_path):
+    path = tmp_path / "LoL Matchup Checker.exe"
+    path.write_bytes(b"MZ old version")
+    return path
+
+
+def names(exe):
+    return sorted(p.name for p in exe.parent.iterdir())
+
+
+def test_download_and_install(web, exe):
+    web(NEW_EXE)
+    seen = []
+    new = updater.download(updater.read_release(github()), exe, lambda done, total: seen.append((done, total)))
+    assert exe.read_bytes() == b"MZ old version" and seen[-1] == (len(NEW_EXE), len(NEW_EXE))
+    updater.install(new, exe)
+    assert exe.read_bytes() == NEW_EXE and names(exe) == [exe.name, exe.name + ".old"]
+    updater.clean_up(exe, wait_s=0)
+    assert names(exe) == [exe.name]
+
+
+@pytest.mark.parametrize("content,error", [(NEW_EXE[:-1], updater.UpdateError), (OSError("connection lost"), updater.UpdateError)])
+def test_bad_download_leaves_everything_as_it_was(web, exe, content, error):
+    web(content)
+    with pytest.raises(error):
+        updater.download(updater.read_release(github()), exe)
+    assert names(exe) == [exe.name] and exe.read_bytes() == b"MZ old version"
+
+
+def test_cancel_and_not_a_program(web, exe):
+    web(NEW_EXE)
+    with pytest.raises(updater.Cancelled):
+        updater.download(updater.read_release(github()), exe, cancelled=lambda: True)
+    web(b"<html>")
+    with pytest.raises(updater.UpdateError, match="Windows program"):
+        updater.download(updater.read_release(github(exe=b"<html>")), exe)
+    assert names(exe) == [exe.name]
+
+
+def test_failed_swap_puts_the_old_one_back(exe):
+    with pytest.raises(updater.UpdateError):
+        updater.install(exe.with_name("missing.new"), exe)
+    assert names(exe) == [exe.name] and exe.read_bytes() == b"MZ old version"
+
+
+# ---------------------------------------------------------------- when the pop-up shows
+
+class FakeApp:
+    def __init__(self, skipped=None):
+        self.waiting = []
+        self.root = types.SimpleNamespace(after=lambda ms, fn: self.waiting.append(fn))
+        self.running, self.live = False, types.SimpleNamespace(draft=None, phase="Lobby")
+        self.settings = types.SimpleNamespace(data={"skip_version": skipped}, put=lambda k, v: self.settings.data.update({k: v}))
+        self.paint_update_link = lambda: None
+
+    def tick(self):
+        todo, self.waiting = self.waiting, []
+        for fn in todo:
+            fn()
+
+
+@pytest.fixture
+def updates(monkeypatch):
+    log = []
+    monkeypatch.setattr(update_gui.Updates, "_show_offer", lambda self: (setattr(self, "state", "offer"), log.append("offer")))
+    monkeypatch.setattr(update_gui.Updates, "_hide", lambda self: log.append("hide"))
+    monkeypatch.setattr(update_gui.Updates, "_finish", lambda self: log.append("restart"))
+
+    def make(**kw):
+        u = update_gui.Updates(FakeApp(**kw))
+        u.app.waiting.clear()  # the check itself
+        u.log = log
+        return u
+    return make
+
+
+RELEASE = updater.read_release(github())
+
+
+def test_skipped_version_isnt_offered_but_the_next_one_is(updates):
+    u = updates()
+    u.handle("found", RELEASE)
+    assert u.log == ["offer"]
+    u.skip()
+    u = updates(skipped="2.1.6")
+    u.log.clear()
+    u.handle("found", RELEASE)
+    assert u.log == []
+    u.handle("found", updater.read_release(github("2.1.7")))
+    assert u.log == ["offer"]
+
+
+def test_never_during_champ_select(updates):
+    u = updates()
+    u.app.live.phase = "ChampSelect"
+    u.handle("found", RELEASE)
+    u.app.tick()
+    assert u.log == []
+    u.app.live.phase = "InProgress"
+    u.app.tick()
+    assert u.log == ["offer"]
+    u.app.live.draft = object()  # champ select starts while it's open: it goes away, and comes back after
+    u.app.tick()
+    assert u.log == ["offer", "hide"]
+    u.app.live.draft = None
+    u.app.tick()
+    assert u.log == ["offer", "hide", "offer"]
+
+
+def test_no_restart_in_the_middle_of_champ_select(updates):
+    u = updates()
+    u.state, u.app.live.draft = "downloading", object()
+    u.handle("downloaded", "new.exe")
+    u.app.tick()
+    assert "restart" not in u.log
+    u.app.live.draft = None
+    u.app.tick()
+    assert u.log[-1] == "restart"
+
+
+def test_cancelled_at_the_last_moment(updates, exe):
+    u = updates()
+    u.exe, new = exe, exe.with_name(exe.name + ".new")
+    new.write_bytes(b"MZ")
+    u.handle("downloaded", new)  # state is "idle": Cancel was pressed
+    assert u.log == [] and not new.exists()

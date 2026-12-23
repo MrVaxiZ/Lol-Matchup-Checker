@@ -10,20 +10,7 @@ from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from .models import Matchup
-
-NA = "N/A"
-
-# rating -> (fill colour, font colour); same colours as the old XLColor values
-RATING_STYLES: dict[str, tuple[str, str]] = {
-    "D": ("F0004D", "000000"),   # RedNcs     under 49%
-    "C": ("FFFF00", "000000"),   # Yellow     49-51%
-    "B": ("ADFF2F", "000000"),   # GreenYellow 51-53%
-    "A": ("008000", "FFFFFF"),   # Green      53-55%
-    "S": ("0000FF", "FFFFFF"),   # Blue       55-60%
-    "S+": ("800080", "FFFFFF"),  # Purple     60%+
-    NA: ("000000", "FFFFFF"),    # Black
-}
+from .models import NA, RATING_STYLES, Matchup
 
 _THIN = Side(style="thin")
 _BORDER = Border(left=_THIN, right=_THIN, top=_THIN, bottom=_THIN)

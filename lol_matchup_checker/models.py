@@ -8,6 +8,18 @@ from .data import CHAMP_ALIASES, champion_slug
 
 
 RATING_ORDER = ("D", "C", "B", "A", "S", "S+")  # worst to best, like League's grades
+NA = "N/A"
+
+# rating -> (fill colour, font colour), used by both the window and the Excel sheets
+RATING_STYLES: dict[str, tuple[str, str]] = {
+    "D": ("F0004D", "000000"),   # RedNcs     under 49%
+    "C": ("FFFF00", "000000"),   # Yellow     49-51%
+    "B": ("ADFF2F", "000000"),   # GreenYellow 51-53%
+    "A": ("008000", "FFFFFF"),   # Green      53-55%
+    "S": ("0000FF", "FFFFFF"),   # Blue       55-60%
+    "S+": ("800080", "FFFFFF"),  # Purple     60%+
+    NA: ("000000", "FFFFFF"),    # Black
+}
 
 
 def rate(win_rate: float) -> str:

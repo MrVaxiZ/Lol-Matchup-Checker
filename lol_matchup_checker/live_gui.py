@@ -140,8 +140,15 @@ class LiveState:
     def ensure_data(self) -> None:
         if self.data is None and self.app.champions and all("key" in c for c in self.app.champions):
             names = {c["key"]: c["name"] for c in self.app.champions}
-            self.data = LiveData(names, self.app.catalog.version, on_update=lambda: self.put(("data", None, 0.0)))
+            catalog = self.app.catalog  # a saved list may be from an older patch: then u.gg's patch is looked up fresh
+            version = catalog.version if catalog.checked else None
+            self.data = LiveData(names, version, on_update=lambda: self.put(("data", None, 0.0)))
             self.data.patch_ready()
+            self.prefetch()
+
+    def champions_changed(self) -> None:
+        """Riot had a newer champion list than the saved one (a new champion, say)."""
+        if self.data and self.data.set_names({c["key"]: c["name"] for c in self.app.champions}):
             self.prefetch()
 
     def name(self, cid: int) -> str:
@@ -258,6 +265,9 @@ class LiveScreen:
                              command=self.options_changed)
         menu.add_checkbutton(label="Always on top", variable=self.s.on_top, command=self.options_changed)
         menu.add_checkbutton(label="Ban suggestions", variable=self.s.ban_tips, command=self.options_changed)
+        menu.add_separator()
+        menu.add_checkbutton(label="Open this screen when the app starts", variable=app.start_live,
+                             command=app.save_start_screen)
         opts = FlatButton(bar, "⚙  Options", None, bg=C["panel"], font=f["btn"], padx=px(12), pady=px(6))
         opts._command = lambda: menu.tk_popup(opts.winfo_rootx(), opts.winfo_rooty() + opts.winfo_height())
         opts.pack(side="right", padx=px(10))
@@ -409,6 +419,13 @@ class LiveScreen:
         self.redraw(at=time.perf_counter(), from_client=False)
 
     # ---- event pump
+
+    def icons_ready(self) -> None:
+        """Icons arrived after this screen was drawn (it can be the first thing the app shows)."""
+        self.sig.clear()
+        self.redraw()
+        self._warm = [c["name"] for c in self.app.champions]
+        self.app.root.after(200, self.warm_icons)
 
     def warm_icons(self) -> None:
         """Resize every icon ahead of time, a few per idle moment, so drawing never waits for it."""

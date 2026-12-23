@@ -1,0 +1,196 @@
+"""The "new version available" pop-up: update now, skip this version, or later.
+
+It never gets in the way: not during champ select (you have ~20 seconds there) and not while results
+are loading. If champ select starts while it's open, it goes away and comes back afterwards.
+"""
+
+from __future__ import annotations
+
+import sys
+import threading
+import tkinter as tk
+from pathlib import Path
+
+from . import __version__, updater
+from .gui import C, FlatButton
+
+CHECK_AFTER_MS = 1500  # after the window is up, so it doesn't slow the start down
+TICK_MS = 400
+
+
+class Updates:
+    def __init__(self, app):
+        self.app = app
+        self.release: updater.Release | None = None
+        self.exe = Path(sys.executable)
+        self.card: tk.Frame | None = None
+        self.state = "idle"  # idle, waiting (to be shown), offer, downloading, ready (to restart), error
+        self.cancel = threading.Event()
+        app.root.after(CHECK_AFTER_MS, lambda: threading.Thread(target=self._check, daemon=True).start())
+
+    def _check(self) -> None:  # in the background
+        if updater.can_replace_itself():
+            updater.discard(self.exe)  # a download that was interrupted last time
+        try:
+            release = updater.find_update(__version__)
+            if release:
+                self.app.events.put(("update", "found", release))
+        except Exception:  # noqa: BLE001 - offline, GitHub down...: just ask again next time
+            pass
+        if updater.can_replace_itself():
+            updater.clean_up(self.exe)
+
+    # ---- what happens when
+
+    def handle(self, what: str, value) -> None:
+        """Events from the background threads, in the window's thread."""
+        if what == "found":
+            self.release = value
+            self.app.paint_update_link()
+            if self.app.settings.data.get("skip_version") != value.version:
+                self.offer()
+        elif what == "progress" and self.state == "downloading":
+            done, total = value
+            self.status.configure(text=f"Downloading…  {done / 1e6:.0f} of {total / 1e6:.0f} MB" if total else "Downloading…")
+            self.bar.place(relx=0, rely=0, relheight=1, relwidth=min(1.0, done / total) if total else 0)
+        elif what == "downloaded":
+            if self.state != "downloading":  # cancelled at the very last moment
+                updater.discard(self.exe)
+                return
+            self.new, self.state = value, "ready"
+            self._tick()
+        elif what == "failed" and self.state == "downloading":
+            self._error(value)
+
+    def busy(self) -> bool:
+        """Something more important is on the screen."""
+        return self.app.running or bool(self.app.live and (self.app.live.draft or self.app.live.phase == "ChampSelect"))
+
+    def offer(self) -> None:
+        if self.state in ("idle", "waiting") and self.release:
+            self.state = "waiting"
+            self._tick()
+
+    def _tick(self) -> None:
+        if self.state == "waiting" and not self.busy():
+            self._show_offer()
+        elif self.state == "offer" and self.busy():
+            self.close("waiting")
+        elif self.state == "ready":
+            if not self.busy():
+                return self._finish()
+            self._hide()  # downloaded, but don't restart in the middle of champ select
+        if self.state in ("waiting", "offer", "ready"):
+            self.app.root.after(TICK_MS, self._tick)
+
+    def skip(self) -> None:
+        self.app.settings.put("skip_version", self.release.version)
+        self.close()
+
+    def close(self, state: str = "idle") -> None:
+        self.cancel.set()
+        self.state = state
+        self._hide()
+
+    def update(self) -> None:
+        self.state = "downloading"
+        self.cancel = cancel = threading.Event()
+        self._show_progress()
+        put, release = self.app.events.put, self.release
+
+        def work() -> None:
+            try:
+                new = updater.download(release, self.exe, lambda *p: put(("update", "progress", p)), cancel.is_set)
+                put(("update", "downloaded", new))
+            except updater.Cancelled:
+                pass
+            except updater.UpdateError as exc:
+                put(("update", "failed", str(exc)))
+            except Exception as exc:  # noqa: BLE001
+                put(("update", "failed", f"The update failed ({exc})."))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _finish(self) -> None:
+        try:
+            updater.install(self.new, self.exe)
+        except updater.UpdateError as exc:
+            return self._error(str(exc))
+        self.app.save_everything()  # the new version reads it when it starts
+        try:
+            updater.start(self.exe)
+        except OSError:
+            return self._error(f"Version {self.release.version} is installed. Close the app and start it again to use it.")
+        self.app._on_close()
+
+    def open_page(self) -> None:
+        import webbrowser
+
+        webbrowser.open(self.release.page)
+
+    # ---- drawing
+
+    def _hide(self) -> None:
+        if self.card is not None:
+            self.card.destroy()
+            self.card = None
+
+    def _new_card(self, title: str) -> tk.Frame:
+        self._hide()
+        px, f = self.app.px, self.app.f
+        self.card = tk.Frame(self.app.root, bg=C["panel"], highlightthickness=px(2), highlightbackground=C["gold"])
+        self.card.place(relx=0.5, rely=0.45, anchor="center")
+        inner = tk.Frame(self.card, bg=C["panel"])
+        inner.pack(padx=px(28), pady=px(22))
+        tk.Label(inner, text=title, font=f["h1"], fg=C["gold"], bg=C["panel"]).pack(anchor="w")
+        return inner
+
+    def _text(self, parent, text: str) -> tk.Label:
+        lbl = tk.Label(parent, text=text, font=self.app.f["body"], fg=C["text"], bg=C["panel"], justify="left",
+                       wraplength=self.app.px(440))
+        lbl.pack(anchor="w", pady=(self.app.px(8), 0))
+        return lbl
+
+    def _buttons(self, parent, *buttons) -> None:
+        px, f = self.app.px, self.app.f
+        row = tk.Frame(parent, bg=C["panel"])
+        row.pack(fill="x", pady=(px(18), 0))
+        for text, command, style in buttons:
+            if style == "main":
+                b = FlatButton(row, text, command, bg=C["gold"], fg="#10151a", hover="#e0c48a", font=f["btn"], padx=px(16))
+            elif style == "normal":
+                b = FlatButton(row, text, command, font=f["btn"], padx=px(16))
+            else:
+                b = FlatButton(row, text, command, bg=C["panel"], fg=C["muted"], font=f["body"], padx=px(10))
+            b.pack(side="left", padx=(0, px(8)))
+
+    def _show_offer(self) -> None:
+        self.state = "offer"
+        r = self.release
+        box = self._new_card(f"Version {r.version} is available")
+        if updater.can_replace_itself():
+            size = f" ({r.size / 1e6:.0f} MB)" if r.size else ""
+            self._text(box, f"You have {__version__}. Update now? The app downloads the new version{size}, replaces "
+                            "itself and restarts. Your champions and settings stay.")
+            main = ("Update now", self.update, "main")
+        else:
+            self._text(box, f"You have {__version__}, running from the source code, so it can't replace itself.")
+            main = ("Open download page", lambda: (self.open_page(), self.close()), "main")
+        self._buttons(box, main, ("Skip this version", self.skip, "normal"), ("Later", self.close, "link"),
+                      ("What's new ↗", self.open_page, "link"))
+
+    def _show_progress(self) -> None:
+        px = self.app.px
+        box = self._new_card(f"Updating to {self.release.version}")
+        self.status = self._text(box, "Downloading…")
+        track = tk.Frame(box, bg=C["card"], height=px(8), width=px(440))
+        track.pack(anchor="w", pady=(px(12), 0))
+        self.bar = tk.Frame(track, bg=C["gold"])
+        self._buttons(box, ("Cancel", self.close, "normal"))
+
+    def _error(self, message: str) -> None:
+        self.state = "error"
+        box = self._new_card("The update didn't finish")
+        self._text(box, message + ("" if "installed." in message else " The version you have still works."))
+        self._buttons(box, ("Open download page", lambda: (self.open_page(), self.close()), "main"),
+                      ("Close", self.close, "normal"))

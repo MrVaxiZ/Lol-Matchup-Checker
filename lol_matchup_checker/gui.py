@@ -10,7 +10,6 @@ the command line tools; it runs in a background thread so the window stays respo
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import contextlib
 import io
@@ -22,7 +21,6 @@ import sys
 import threading
 import time
 import traceback
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -31,7 +29,11 @@ from tkinter import font as tkfont
 from tkinter import ttk
 
 from .data import champion_slug
-from .excel import RATING_STYLES
+from .models import RATING_STYLES
+from .window import WindowMemory
+
+# Not imported here on purpose: asyncio, urllib, Pillow, the Excel library, the scraper. They're only
+# loaded when needed, so the window shows up sooner (tests/test_startup.py keeps it that way).
 
 # ------------------------------------------------------------------ look & feel
 
@@ -64,6 +66,8 @@ def _cache_dir() -> Path:
 
 
 def _get(url: str, timeout: float = 15.0) -> bytes:
+    import urllib.request
+
     req = urllib.request.Request(url, headers={"User-Agent": "lol-matchup-checker"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 (fixed https host)
         return resp.read()
@@ -86,13 +90,17 @@ class Settings:
         return bool(self.data.get("remember", False))
 
     def save(self, remember: bool, picks: dict | None = None, options: dict | None = None) -> None:
-        live = self.data.get("live")
+        kept = {key: self.data[key] for key in ("live", "start_screen", "window", "skip_version") if self.data.get(key)}
         self.data = {"remember": remember}
         if remember:
             self.data["picks"] = picks or {}
             self.data["options"] = options or {}
-        if live:
-            self.data["live"] = live
+        self.data.update(kept)
+        self._write()
+
+    def put(self, key: str, value) -> None:
+        """Save one setting that's always kept ("start_screen", "window", "skip_version")."""
+        self.data[key] = value
         self._write()
 
     def save_live(self, live: dict) -> None:
@@ -130,52 +138,86 @@ def asset(name: str) -> Path:
 
 class ChampionCatalog:
     """Champion names + icon bytes from Riot's Data Dragon, cached under %LOCALAPPDATA%.
-    Works offline from the cache once it has run with internet once."""
+
+    The saved list and icons are used right away, so starting doesn't wait for the internet; then
+    Riot is asked whether there's a newer version. Works offline once it has run with internet once."""
 
     def __init__(self, events: queue.Queue):
         self.events = events
         self.cache = _cache_dir()
         self.version: str | None = None
+        self.checked = False  # True once Riot confirmed `version` is the newest
         self.champions: list[dict] = []  # {"id": "MonkeyKing", "name": "Wukong"}, sorted by name
+        self._sent: set[str] = set()  # champions whose icon went to the window
 
     def start(self) -> None:
         threading.Thread(target=self._load, daemon=True).start()
 
+    @staticmethod
+    def _read(path: Path) -> list[dict]:
+        data = json.loads(path.read_text(encoding="utf-8"))["data"]
+        return sorted(({"id": c["id"], "name": c["name"], "key": int(c["key"])} for c in data.values()),
+                      key=lambda c: c["name"].lower())
+
+    def _load_saved(self) -> bool:
+        """The newest champion list on disk, if there's a readable one."""
+        for path in sorted(self.cache.glob("champions_*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+            try:
+                self.champions = self._read(path)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            self.version = path.stem.split("_", 1)[1]
+            return True
+        return False
+
     def _load(self) -> None:
+        saved = self._load_saved()
+        if saved:
+            self.events.put(("catalog", self.champions))
+            self._icons(download=False)
         try:
-            try:
-                self.version = json.loads(_get(f"{DDRAGON}/api/versions.json"))[0]
-                path = self.cache / f"champions_{self.version}.json"
-                if not path.exists():
-                    path.write_bytes(_get(f"{DDRAGON}/cdn/{self.version}/data/en_US/champion.json"))
-            except Exception:
-                cached = sorted(self.cache.glob("champions_*.json"), key=lambda p: p.stat().st_mtime)
-                if not cached:
-                    raise
-                path = cached[-1]
-                self.version = path.stem.split("_", 1)[1]
-            data = json.loads(path.read_text(encoding="utf-8"))["data"]
-            self.champions = sorted(({"id": c["id"], "name": c["name"], "key": int(c["key"])} for c in data.values()),
-                                    key=lambda c: c["name"].lower())
+            version = json.loads(_get(f"{DDRAGON}/api/versions.json"))[0]
+            if not saved or version != self.version:
+                raw = _get(f"{DDRAGON}/cdn/{version}/data/en_US/champion.json")
+                tmp = self.cache / "champions.tmp"
+                tmp.write_bytes(raw)
+                champions = self._read(tmp)
+                tmp.replace(self.cache / f"champions_{version}.json")
+                changed = champions != self.champions
+                self.version, self.champions = version, champions
+                if changed:
+                    self.events.put(("catalog", champions))
+            self.checked = True
         except Exception as exc:
-            self.events.put(("catalog_error", f"Couldn't load the champion list from Riot ({exc})."))
-            return
-        self.events.put(("catalog", self.champions))
+            if not saved:
+                self.events.put(("catalog_error", f"Couldn't load the champion list from Riot ({exc})."))
+                return
+        self._icons(download=True)
 
-        icon_dir = self.cache / "icons"
-        icon_dir.mkdir(exist_ok=True)
+    def _icons(self, download: bool) -> None:
+        """Send every icon we don't have in memory yet: from disk, or from Riot if `download`."""
+        with contextlib.suppress(ImportError):
+            from PIL import Image, ImageTk  # noqa: F401 - load Pillow here, so the window doesn't wait for it
+        folder = self.cache / "icons"
+        folder.mkdir(exist_ok=True)
+        todo = [c for c in self.champions if c["name"] not in self._sent]
 
-        def fetch(champ: dict) -> None:
-            path = icon_dir / f"{champ['id']}.png"
+        def send(champ: dict) -> None:
+            path = folder / f"{champ['id']}.png"
             try:
                 if not path.exists():
+                    if not download:
+                        return
                     path.write_bytes(_get(f"{DDRAGON}/cdn/{self.version}/img/champion/{champ['id']}.png"))
                 self.events.put(("icon", champ["name"], path.read_bytes()))
+                self._sent.add(champ["name"])
             except Exception:
                 pass  # tile keeps its text placeholder
 
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            list(pool.map(fetch, self.champions))
+        if todo:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(send, todo))
+            self.events.put(("icons_done",))
 
 
 class IconStore:
@@ -184,11 +226,18 @@ class IconStore:
     def __init__(self):
         self.raw: dict[str, bytes] = {}
         self.images: dict[tuple[str, int], tk.PhotoImage] = {}
-        try:
-            from PIL import Image, ImageTk  # noqa: F401
-            self.pil = True
-        except ImportError:
-            self.pil = False
+        self._pil: bool | None = None
+
+    @property
+    def pil(self) -> bool:
+        """Is Pillow available? Loaded with the first icon, not at start."""
+        if self._pil is None:
+            try:
+                from PIL import Image, ImageTk  # noqa: F401
+                self._pil = True
+            except ImportError:
+                self._pil = False
+        return self._pil
 
     def add(self, name: str, data: bytes) -> None:
         self.raw[champion_slug(name)] = data
@@ -430,8 +479,8 @@ class Job:
 
     def __init__(self, mode: str, argv: list[str], events: queue.Queue):
         self.mode, self.argv, self.events = mode, argv, events
-        self.loop: asyncio.AbstractEventLoop | None = None
-        self.task: asyncio.Task | None = None
+        self.loop = None  # asyncio loop and task, while running
+        self.task = None
         self.stopping = False
 
     def start(self) -> None:
@@ -443,6 +492,8 @@ class Job:
             self.loop.call_soon_threadsafe(self.task.cancel)
 
     def _thread(self) -> None:
+        import asyncio
+
         writer = QueueWriter(self.events)
         collect: dict = {}
         code = 1
@@ -455,6 +506,8 @@ class Job:
         self.events.put(("done", code, collect, self.stopping))
 
     async def _main(self, collect: dict) -> int:
+        import asyncio
+
         from . import cli, counters
         from .scraper import ScrapeError
 
@@ -529,17 +582,24 @@ class App:
             root.iconphoto(True, self._window_icon)
         except (tk.TclError, OSError):
             pass
-        root.geometry(f"{self.px(1180)}x{self.px(800)}")
         root.minsize(self.px(900), self.px(620))
+        self.window = WindowMemory(root, self.settings.data.get("window"), lambda spot: self.settings.put("window", spot))
+        self.window.restore((self.px(1180), self.px(800)), (self.px(900), self.px(620)))
         self._style()
 
         self.screen = tk.Frame(root, bg=C["bg"])
         self.screen.pack(fill="both", expand=True)
         self.catalog.start()
-        self.show_home()
+        self.start_live = tk.BooleanVar(value=self.settings.data.get("start_screen") == "live")
+        if self.start_live.get():
+            self.show_live()
+        else:
+            self.show_home()
         if self.settings.data.get("live", {}).get("on_top"):
             root.attributes("-topmost", True)
-        root.after(50, self._poll)
+        root.after(10, self._poll)
+        from .update_gui import Updates
+        self.updates = Updates(self)  # looks for a newer release on GitHub, a moment after the window is up
         root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def px(self, n: float) -> int:
@@ -601,9 +661,15 @@ class App:
                 kind = event[0]
                 if kind == "catalog":
                     self.champions = event[1]
+                    if self.live:
+                        self.live.champions_changed()
                     if self.live_screen:
                         self.live_screen.redraw()
                     if hasattr(self, "grid_frame") and self.grid_frame.winfo_exists():
+                        for w in self.grid_frame.winfo_children():
+                            if w is not self.grid_status:
+                                w.destroy()  # a newer list replaces the saved one
+                        self.tiles = {}
                         self._build_tiles()
                 elif kind == "catalog_error":
                     self.catalog_error = event[1]
@@ -614,6 +680,11 @@ class App:
                     tile = self.tiles.get(event[1])
                     if tile:
                         self._set_tile_icon(tile)
+                elif kind == "icons_done":
+                    if self.live_screen:
+                        self.live_screen.icons_ready()
+                elif kind == "update":
+                    self.updates.handle(event[1], event[2])
                 elif kind == "log":
                     self._log(event[1])
                 elif kind == "done":
@@ -662,8 +733,12 @@ class App:
         options = {key: self.opt_vars[key].get() for key in self._SAVED_OPTIONS}
         self.settings.save(self.remember.get(), picks, options)
 
-    def _on_close(self) -> None:
+    def save_everything(self) -> None:
+        self.window.remember()
         self._save_remembered()
+
+    def _on_close(self) -> None:
+        self.save_everything()
         if self.live:
             self.live.stop()
         if self.job:
@@ -673,6 +748,15 @@ class App:
             self.root.destroy()
 
     # ---------------------------------------------------------------- home
+
+    def paint_update_link(self) -> None:
+        """Home screen: a newer version you skipped or put off can still be installed."""
+        updates, link = getattr(self, "updates", None), getattr(self, "update_link", None)
+        if updates and updates.release and link and link.winfo_exists():
+            link.configure(text=f"⬆ Version {updates.release.version} is available", cursor="hand2")
+
+    def save_start_screen(self) -> None:
+        self.settings.put("start_screen", "live" if self.start_live.get() else "home")
 
     def show_live(self) -> None:
         from .live_gui import LiveScreen
@@ -690,7 +774,11 @@ class App:
         tk.Label(wrap, text="LoL MATCHUP CHECKER", font=self.f["title"], fg=C["gold"], bg=C["bg"]).pack()
         from . import __version__
         tk.Label(wrap, text=f"v{__version__}  ·  data from u.gg  ·  icons from Riot Data Dragon", font=self.f["body"],
-                 fg=C["muted"], bg=C["bg"]).pack(pady=(self.px(4), self.px(36)))
+                 fg=C["muted"], bg=C["bg"]).pack(pady=(self.px(4), 0))
+        self.update_link = tk.Label(wrap, font=self.f["btn"], fg=C["gold"], bg=C["bg"])
+        self.update_link.pack(pady=(self.px(2), self.px(14)))
+        self.update_link.bind("<Button-1>", lambda e: self.updates.offer())
+        self.paint_update_link()
 
         cards = tk.Frame(wrap, bg=C["bg"])
         cards.pack()
@@ -700,6 +788,10 @@ class App:
                         "Pick the champions you play.\nSee how each does vs every laner.", lambda: self.show_setup("matchups"))
         self._home_card(cards, "◉", "Live champ select",
                         "Reads champ select from League.\nYour best pick the moment\nyour opponent locks in.", self.show_live)
+        tk.Checkbutton(wrap, text="Open Live champ select when the app starts", variable=self.start_live,
+                       command=self.save_start_screen, bg=C["bg"], fg=C["muted"], selectcolor=C["card"],
+                       activebackground=C["bg"], activeforeground=C["text"], font=self.f["body"], bd=0,
+                       highlightthickness=0, cursor="hand2").pack(pady=(self.px(22), 0))
 
     def _home_card(self, parent, glyph, title, text, command) -> None:
         card = tk.Frame(parent, bg=C["card"], width=self.px(300), height=self.px(220), cursor="hand2",

@@ -84,10 +84,49 @@ def _install_dirs() -> list[Path]:
     return list(dict.fromkeys(dirs))
 
 
+def _process_running(name: str) -> bool:
+    """Is a program running? (Windows; a few ms, starts nothing)"""
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):  # PROCESSENTRY32W
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    for fn in (kernel32.Process32FirstW, kernel32.Process32NextW):
+        fn.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if snapshot in (None, wintypes.HANDLE(-1).value):
+        raise OSError("can't list the running programs")
+    try:
+        entry = Entry(dwSize=ctypes.sizeof(Entry))
+        more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        if not more:
+            raise OSError("can't list the running programs")
+        while more:
+            if entry.szExeFile.lower() == name.lower():
+                return True
+            more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+        return False
+    finally:
+        kernel32.CloseHandle(snapshot)
+
+
 def _from_process() -> Credentials | None:
     """Fallback when the lockfile isn't where we look: read the client's command line (Windows, ~1 s)."""
     if sys.platform != "win32":
         return None
+    try:
+        if not _process_running("LeagueClientUx.exe"):
+            return None  # League is closed: don't start PowerShell for nothing
+    except Exception:  # noqa: BLE001 - can't tell: look the slow way
+        pass
     try:
         out = subprocess.run(
             ["powershell", "-NoProfile", "-Command",
@@ -107,7 +146,7 @@ class Finder:
     def __init__(self, lockfile: str | None = None):
         self.fixed = Path(lockfile) if lockfile else (Path(os.environ["LMC_LOCKFILE"]) if os.environ.get("LMC_LOCKFILE") else None)
         self.known: Path | None = None
-        self._last_process_check = 0.0
+        self._last_process_check = float("-inf")
 
     def find(self) -> Credentials | None:
         paths = [self.fixed] if self.fixed else ([self.known] if self.known else []) + [d / "lockfile" for d in _install_dirs()]

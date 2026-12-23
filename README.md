@@ -62,12 +62,18 @@ your lane opponent locks in. You don't need to type anything.
   keeps a copy on disk. When your opponent locks in, it only looks the answer up in memory. The screen
   shows how long that took (about 15–20 ms).
 - **⚙ Options:** bring the window to the front when your opponent locks in, keep it always on top, show ban
-  suggestions. When champ select starts, the app switches to this screen by itself.
+  suggestions, or **open this screen when the app starts** (also a checkbox on the home screen). When champ
+  select starts, the app switches to this screen by itself.
 - Not sure what a number means? Hover the small **?** next to it.
 - It only **reads** champ select through the client's own local connection. It never clicks or types anything
   in League.
 
 - **Remember my picks** keeps your champions and settings for next time.
+- The window opens where you left it: same monitor, position and size, maximized or not. If that monitor isn't
+  connected, it opens on your main one.
+- **Updates:** when a new version is out, the app asks whether to update. **Update now** downloads it, checks it
+  against GitHub's checksum, replaces the .exe and restarts, keeping your champions and settings. **Skip this
+  version** stays quiet until the next one. It never asks during champ select.
 - A full run takes seconds, and every run gets u.gg's latest numbers.
 - Excel files go to **Documents\LoL Matchup Checker**.
 
@@ -95,7 +101,7 @@ Matchups with few games (under 100 by default) are shown greyed out, because the
 <details>
 <summary><b>It says "Falling back to loading u.gg's pages in a browser"</b></summary>
 
-The app normally reads u.gg's data files directly. If that fails (no internet, or u.gg changed something), it switches to the old, slower method: it loads u.gg's pages in a browser, which it downloads once (about 150 MB). That can get stuck at u.gg's Cloudflare check. If it does, tick **Show browser** (or **Use my Chrome**) and/or lower **Tabs** to 2, then try again.
+The app normally reads u.gg's data files directly. If that fails (no internet, or u.gg changed something), it switches to the old, slower method: it loads u.gg's pages in a browser, which it downloads once (about 190 MB with its driver). That can get stuck at u.gg's Cloudflare check. If it does, tick **Show browser** (or **Use my Chrome**) and/or lower **Tabs** to 2, then try again.
 </details>
 
 <details>
@@ -111,7 +117,7 @@ Every run downloads u.gg's latest data, so the numbers are always current. (In t
 |---|---|
 | Excel files | `Documents\LoL Matchup Checker` |
 | Settings, saved results, champion icons, live data | `%LOCALAPPDATA%\lol-matchup-checker` |
-| Browser (only if the fallback is ever used) | `%LOCALAPPDATA%\ms-playwright` |
+| Browser (only if the fallback is ever used) | `%LOCALAPPDATA%\ms-playwright`, and its driver next to the settings |
 
 To remove everything, delete the .exe and those folders.
 </details>
@@ -128,7 +134,8 @@ environment variable `LMC_LEAGUE_DIR` to your League folder (the one with `Leagu
 <details>
 <summary><b>The app starts slowly</b></summary>
 
-A one-file .exe unpacks itself on every start, which takes a few seconds. After that it's quick.
+A one-file .exe unpacks itself on every start, and Windows Defender checks what it unpacks, so it takes a moment
+(most of all the first time). Newer versions are much lighter: if yours is over 50 MB, download the latest one.
 </details>
 
 <details>
@@ -212,6 +219,9 @@ The icon is drawn by `packaging/make_icon.py`. `"LoL Matchup Checker.exe" --self
 ```
 lol_matchup_checker/
 ├── gui.py        desktop app
+├── live_gui.py   live champ select screen (live.py: the draft and u.gg data, lcu.py: the League client)
+├── window.py     remembers the window's monitor, position and size
+├── updater.py    finds and installs new releases (update_gui.py: the pop-up)
 ├── cli.py        `gen` / `alias` commands (matchup sheet)
 ├── counters.py   counter finder
 ├── ugg_data.py   u.gg data files (fast mode)

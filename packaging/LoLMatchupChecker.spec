@@ -15,7 +15,8 @@ for package in ("patchright", "scrapling", "browserforge", "apify_fingerprint_da
     binaries += b
     hiddenimports += h
 datas += collect_data_files("lol_matchup_checker")  # window icon
-hiddenimports += ["lol_matchup_checker.gui", "lol_matchup_checker.live_gui", "lol_matchup_checker.live", "lol_matchup_checker.lcu", "lol_matchup_checker.cli", "lol_matchup_checker.counters",
+hiddenimports += ["lol_matchup_checker.gui", "lol_matchup_checker.live_gui", "lol_matchup_checker.live", "lol_matchup_checker.lcu",
+                  "lol_matchup_checker.update_gui", "lol_matchup_checker.updater", "lol_matchup_checker.cli", "lol_matchup_checker.counters",
                   "lol_matchup_checker.ugg_data"]
 
 a = Analysis(
@@ -28,14 +29,21 @@ a = Analysis(
     excludes=["IPython", "mcp", "markdownify", "pytest", "matplotlib", "numpy", "pandas"],
     noarchive=False,
 )
-# Scrapling 0.4.x imports `playwright` (for type names); the browser itself is always started through
-# patchright. Keep playwright's Python code but drop its ~130 MB Node driver, which is never run.
-def _not_playwright_driver(entry):
-    dest = entry[0].replace("\\", "/")
-    return not dest.startswith("playwright/driver/")
+# A one-file exe unpacks everything in it on EVERY start, so what isn't needed to run is left out:
+SKIP = (
+    "playwright/driver/",  # Scrapling imports playwright only for type names; the browser runs through patchright
+    "patchright/driver/",  # Node.js, 107 MB: only for the browser fallback, downloaded on first use (browser.py)
+    "_tcl_data/tzdata/", "_tcl_data/msgs/",  # ~740 tiny files: Tcl's own time zones and month names
+    "PIL/_avif", "PIL/_webp",  # image formats this app never opens (AVIF alone is ~7 MB)
+)
 
-a.datas = [e for e in a.datas if _not_playwright_driver(e)]
-a.binaries = [e for e in a.binaries if _not_playwright_driver(e)]
+def _needed(entry):
+    dest = entry[0].replace("\\", "/")
+    # .py files are already inside the exe as compiled modules (collect_all adds the sources as well)
+    return not dest.startswith(SKIP) and not dest.endswith((".py", ".pyi"))
+
+a.datas = [e for e in a.datas if _needed(e)]
+a.binaries = [e for e in a.binaries if _needed(e)]
 pyz = PYZ(a.pure)
 
 exe = EXE(

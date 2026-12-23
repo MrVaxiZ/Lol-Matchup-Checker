@@ -267,9 +267,10 @@ class UggScraper:
         if self.opt.executable_path:
             kwargs["executable_path"] = self.opt.executable_path
         _quiet_route_errors()
-        from .browser import use_shared_browser_folder
+        from .browser import ensure_driver, use_shared_browser_folder
 
         use_shared_browser_folder()
+        await asyncio.to_thread(ensure_driver, self.log)  # in the .exe: downloads it on first use
         self._session = AsyncStealthySession(**kwargs)
         try:
             await self._session.__aenter__()

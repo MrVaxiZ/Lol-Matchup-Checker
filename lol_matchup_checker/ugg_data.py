@@ -16,7 +16,6 @@ fall back to scraping the pages (DataUnavailable).
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -147,6 +146,8 @@ class UggData:
         return sorted(self.names_by_id.values(), key=str.lower)
 
     async def _get(self, url: str):
+        import asyncio  # only for the lists; the live screen doesn't need it
+
         return await asyncio.to_thread(self.fetch, url)
 
     async def load(self) -> None:
@@ -192,6 +193,8 @@ class UggData:
         raise DataUnavailable(last_error)
 
     async def matchups_many(self, champions: list[str]) -> list[MatchupFile]:
+        import asyncio
+
         if not self.patch and champions:  # the first download settles the patch for the rest
             first = [await self.matchups(champions[0])]
             return first + list(await asyncio.gather(*(self.matchups(c) for c in champions[1:])))
