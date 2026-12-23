@@ -46,6 +46,38 @@ a.datas = [e for e in a.datas if _needed(e)]
 a.binaries = [e for e in a.binaries if _needed(e)]
 pyz = PYZ(a.pure)
 
+
+def _file_details():
+    """What Windows shows under Properties > Details. Without it the .exe looks anonymous, both to
+    people and to antivirus programs."""
+    import re
+    import sys
+
+    if sys.platform != "win32":
+        return None
+    from PyInstaller.utils.win32.versioninfo import (
+        FixedFileInfo, StringFileInfo, StringStruct, StringTable, VarFileInfo, VarStruct, VSVersionInfo)
+
+    version = re.search(r'__version__ = "([^"]+)"', (ROOT / "lol_matchup_checker" / "__init__.py").read_text(encoding="utf-8"))[1]
+    numbers = tuple(([int(x) for x in version.split(".")] + [0, 0, 0, 0])[:4])
+    texts = {
+        "CompanyName": "MrVaxiZ",
+        "ProductName": "LoL Matchup Checker",
+        "FileDescription": "LoL Matchup Checker",
+        "FileVersion": version,
+        "ProductVersion": version,
+        "InternalName": "LoL Matchup Checker",
+        "OriginalFilename": "LoL-Matchup-Checker.exe",
+        "LegalCopyright": "MrVaxiZ, MIT License",
+        "Comments": "Open source: https://github.com/MrVaxiZ/Lol-Matchup-Checker",
+    }
+    return VSVersionInfo(
+        ffi=FixedFileInfo(filevers=numbers, prodvers=numbers),
+        kids=[StringFileInfo([StringTable("040904B0", [StringStruct(k, v) for k, v in texts.items()])]),
+              VarFileInfo([VarStruct("Translation", [0x409, 1200])])],
+    )
+
+
 exe = EXE(
     pyz,
     a.scripts,
@@ -54,6 +86,7 @@ exe = EXE(
     [],
     name="LoL Matchup Checker",
     icon=str(ROOT / "packaging" / "icon.ico"),
+    version=_file_details(),
     console=False,  # GUI app: no black console window
     upx=False,  # UPX-packed exes trigger far more antivirus false positives
     runtime_tmpdir=None,
