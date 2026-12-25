@@ -11,7 +11,7 @@ import threading
 import tkinter as tk
 from pathlib import Path
 
-from . import __version__, updater
+from . import __version__, single, updater
 from .gui import C, FlatButton
 
 CHECK_AFTER_MS = 1500  # after the window is up, so it doesn't slow the start down
@@ -117,9 +117,11 @@ class Updates:
         except updater.UpdateError as exc:
             return self._error(str(exc))
         self.app.save_everything()  # the new version reads it when it starts
+        single.release()  # or the new version would see this one still closing, and close itself
         try:
             updater.start(self.exe)
         except OSError:
+            single.claim(0)
             return self._error(f"Version {self.release.version} is installed. Close the app and start it again to use it.")
         self.app._on_close()
 

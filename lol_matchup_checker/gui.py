@@ -29,6 +29,7 @@ from tkinter import font as tkfont
 from tkinter import ttk
 
 from .data import champion_slug
+from . import single
 from .models import RATING_STYLES
 from .window import WindowMemory
 
@@ -575,7 +576,7 @@ class App:
             "cell": (ui, 9, "bold"),
         }
 
-        root.title("LoL Matchup Checker")
+        root.title(single.TITLE)
         root.configure(bg=C["bg"])
         try:
             self._window_icon = tk.PhotoImage(file=str(asset("icon.png")))
@@ -1571,6 +1572,8 @@ class App:
 
 
 def main() -> int:
+    if not single.claim():
+        return 0  # already open: its window is in front now
     # A windowed .exe has no console: give print() somewhere harmless to go.
     if sys.stdout is None:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
@@ -1590,6 +1593,7 @@ def main() -> int:
     root = tk.Tk()
     App(root)
     root.mainloop()
+    single.release()  # downloads in the background may take a moment to stop: don't block a new start
     return 0
 
 

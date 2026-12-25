@@ -71,6 +71,7 @@ your lane opponent locks in. You don't need to type anything.
 - **Remember my picks** keeps your champions and settings for next time.
 - The window opens where you left it: same monitor, position and size, maximized or not. If that monitor isn't
   connected, it opens on your main one.
+- Only one copy runs at a time: opening the app again brings the open window to the front.
 - **Updates:** when a new version is out, the app asks whether to update. **Update now** downloads it, checks it
   against GitHub's checksum, replaces the .exe and restarts, keeping your champions and settings. **Skip this
   version** stays quiet until the next one. It never asks during champ select.
@@ -221,6 +222,7 @@ lol_matchup_checker/
 ├── gui.py        desktop app
 ├── live_gui.py   live champ select screen (live.py: the draft and u.gg data, lcu.py: the League client)
 ├── window.py     remembers the window's monitor, position and size
+├── single.py     only one copy of the app at a time
 ├── updater.py    finds and installs new releases (update_gui.py: the pop-up)
 ├── cli.py        `gen` / `alias` commands (matchup sheet)
 ├── counters.py   counter finder
