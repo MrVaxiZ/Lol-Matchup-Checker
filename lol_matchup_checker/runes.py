@@ -132,14 +132,22 @@ def read_mid(page: str, runes: Runes, items) -> MidPage:
     return MidPage(good, _players(tokens))
 
 
+def _name(texts: list[str], slug: str) -> str:
+    """A streamer's name among the texts of their link ("Canyon avatar", "SOOP", "Canyon"), "" if it isn't there."""
+    for text in texts:
+        name = re.split(r"\s+[\d,.]+\s", re.sub(r"\s+avatar$", "", text, flags=re.I))[0]
+        if not name.startswith("#") and name.lower().replace(" ", "").startswith(slug.lower()[:4]):
+            return name
+    return ""
+
+
 def read_streamers(page: str) -> list[tuple[str, str]]:
     """MID.GG's list of everyone: [(name in the address, name)]."""
     tokens = read_tokens(page)
     found: dict[str, str] = {}
     for n, t in enumerate(tokens):
         if m := re.match(r"^#link (?:https?://(?:www\.)?mid\.gg)?/streamer/([^/?#]+)$", t):
-            name = next((x for x in tokens[n + 1:n + 4] if not x.startswith("#") and x.lower().replace(" ", "")[:3] == m[1].lower()[:3]), m[1])
-            found.setdefault(m[1], name)
+            found.setdefault(m[1], _name(tokens[n + 1:n + 4], m[1]) or m[1])
     return list(found.items())
 
 
@@ -158,22 +166,25 @@ def read_profiles(page: str) -> list[list[str]]:
 
 
 def _players(tokens: list[str]) -> list[tuple[str, str, int]]:
-    found: dict[str, tuple[str, str, int]] = {}
+    """(name in the address, name, games on this champion). A streamer has several links: one with the picture,
+    one with the name, one with the number."""
+    names: dict[str, str] = {}
+    games: dict[str, int] = {}
     for n, t in enumerate(tokens):
         m = re.match(r"^#link (?:https?://(?:www\.)?mid\.gg)?/streamer/([^/?#]+)(?:/(?!vod)[^/?#]+)?$", t)
         if not m:
             continue
-        slug, name, games = m[1], "", 0
+        slug, texts = m[1], []
         for text in tokens[n + 1:n + 8]:
             if text.startswith("#link"):
                 break
-            if not name and text.lower().replace(" ", "").startswith(slug.lower()[:4]):
-                name = re.split(r"\s+[\d,.]+\s", text)[0]
-            if not games and (g := re.search(r"([\d,.]+)\s*(?:\w+\s+)?(?:VODs|games)", text, re.I)):
-                games = _number(g[1])
-        if games and (slug not in found or games > found[slug][2]):
-            found[slug] = (slug, name or slug, games)
-    return sorted(found.values(), key=lambda p: -p[2])
+            texts.append(text)
+        if name := _name(texts, slug):
+            names.setdefault(slug, name)
+        count = next((g for text in texts if (g := re.search(r"(?:^|\s)(\d[\d,.]*)\s+(?:\D{1,20}\s)?VODs?\b", text, re.I))), None)
+        if count:
+            games[slug] = max(games.get(slug, 0), _number(count[1]))
+    return sorted(((slug, names.get(slug, slug), n) for slug, n in games.items() if n), key=lambda p: -p[2])
 
 
 # ------------------------------------------------------------------ which page to suggest

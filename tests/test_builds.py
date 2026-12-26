@@ -232,7 +232,8 @@ def test_mid_gg_streamer():
 def test_mid_gg_champion():
     found = read_mid(mid_page("/champion/Darius"), RUNES, ITEMS)
     assert [(s.lane, s.games) for s in found.setups] == [("top", 52161), ("jungle", 9482)]
-    assert found.players == [("euwxyz", "EUWXYZ", 396), ("raidergo", "RaiderGO", 222), ("broxah", "Broxah", 4)]  # not the videos
+    assert found.players == [("euwxyz", "EUWXYZ", 396), ("raidergo", "RaiderGO", 222), ("broxah", "Broxah", 4),
+                             ("sponge", "Sponge", 1)]  # not the videos, and no "Broxah avatar"
     assert read_mid("<html>Just a moment...</html>", RUNES, ITEMS).setups == []
 
 
@@ -425,6 +426,27 @@ def test_nobody_without_games_is_suggested(deeplol):
     assert "Oner" in {p.name for p in b.players(elise)}
     loaded_like(b, ("dl:Oner", "Oner"), "Elise")
     assert "Oner" not in {p.name for p in b.players(elise)}
+
+
+def test_names_saved_wrong_are_read_again(deeplol):
+    _site, start = deeplol
+    like = ("mid:raidergo", "RaiderGO")
+    b = start()
+    b.prefetch_people()
+    cid = loaded_like(b, like)
+    wait(lambda: b.streamers and cid in b.mid)
+    assert ("euwxyz", "EUWXYZ") in b.streamers
+    for file in ("streamers.json", f"mid_{cid}.json"):  # what the first version saved
+        path = b.live.dir / file
+        text = path.read_text(encoding="utf-8")
+        assert "EUWXYZ" in text
+        path.write_text(text.replace("EUWXYZ", "EUWXYZ avatar"), encoding="utf-8")
+    again = start(now=60)
+    again.prefetch_people()
+    loaded_like(again, like)
+    wait(lambda: again.streamers and cid in again.mid)
+    shown = {name for _slug, name in again.streamers} | {p.name for p in again.players(cid)}
+    assert {"EUWXYZ", "Sponge"} <= shown and not any("avatar" in name for name in shown)
 
 
 def test_only_the_right_account_gets_the_badge():

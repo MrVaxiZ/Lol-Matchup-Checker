@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import tkinter as tk
 from collections import Counter
 
 from .builds import Build, Item, Situation, icon_name
-from .gui import C, FlatButton
+from .gui import C
+from .sheet import Button, Drawing, Frame, Label, Node, paints
 from .ugg_data import RANK_LABELS
 
 
@@ -26,23 +26,23 @@ class CardView:
             self.s.builds.icon(item, self.send_icon)
         return photo
 
-    def _label(self, parent, text, font="body", fg="text", **kw) -> tk.Label:
-        return tk.Label(parent, text=text, font=self.f[font], fg=C[fg], bg=parent.cget("bg"), **kw)
+    def _label(self, parent, text, font="body", fg="text", **kw) -> Node:
+        return Label(parent, text=text, font=self.f[font], fg=C[fg], bg=parent.cget("bg"), **kw)
 
-    def _line(self, parent, **pack) -> tk.Frame:
-        line = tk.Frame(parent, bg=parent.cget("bg"))
+    def _line(self, parent, **pack) -> Node:
+        line = Frame(parent, bg=parent.cget("bg"))
         line.pack(**{"anchor": "w", **pack})
         return line
 
     def _ask(self, box, question: str, answer) -> None:
         px = self.px
-        outer = tk.Frame(box, bg=C["card"])
+        outer = Frame(box, bg=C["card"])
         outer.pack(fill="x", padx=px(12), pady=(px(2), px(8)))
         ask = self._line(outer)
         self._label(ask, question).pack(side="left", padx=px(10), pady=px(6))
-        FlatButton(ask, "Keep it", lambda: answer(True), bg=C["gold"], fg="#10151a", hover="#e0c48a",
+        Button(ask, "Keep it", lambda: answer(True), bg=C["gold"], fg="#10151a", hover="#e0c48a",
                    font=self.f["btn"], padx=px(12), pady=px(3)).pack(side="left", padx=px(4))
-        FlatButton(ask, "Never show it again", lambda: answer(False), bg=C["card"], fg=C["muted"],
+        Button(ask, "Never show it again", lambda: answer(False), bg=C["card"], fg=C["muted"],
                    hover=C["hover"], font=self.f["body"], padx=px(10), pady=px(3)).pack(side="left")
         self._label(outer, "You can turn it on or off later under ⚙ Options.", "small", "muted").pack(
             anchor="w", padx=px(10), pady=(0, px(6)))
@@ -51,11 +51,13 @@ class CardView:
         """"Build like" in the corner of a card: all pros, or one player."""
         _key, name = self.s.like_for(champ["key"])
         status = self.s.status_of(champ["key"])
-        button = FlatButton(head, f"Like: {name or 'all pros'}  ▾", None, font=self.f["body"], padx=self.px(10), pady=self.px(4))
-        if mark := self.app.icons.badge(status, self.px(16)):
-            button.configure(image=mark, text=f"  {name}  ▾", compound="left")
-        button._command = lambda: self.screen.like_menu(button, champ).tk_popup(
-            button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+        mark = self.app.icons.badge(status, self.px(16))
+
+        def menu() -> None:
+            b = button.widget
+            self.screen.like_menu(b, champ).tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height())
+        button = Button(head, f"  {name}  ▾" if mark else f"Like: {name or 'all pros'}  ▾", menu, font=self.f["body"],
+                        padx=self.px(10), pady=self.px(4), **({"image": mark, "compound": "left"} if mark else {}))
         button.place(relx=1.0, rely=0.0, anchor="ne")  # over the title's empty end, however long the line below is
 
     def failures(self, box, champ: dict) -> None:
@@ -91,10 +93,9 @@ class BuildView(CardView):
 
     # ---- top: both teams
 
+    @paints("teams")
     def paint_teams(self, state, situation: Situation) -> None:
         px, box = self.px, self.screen.teams
-        for w in box.winfo_children():
-            w.destroy()
         notes: dict[str, list[str]] = {}
         if isinstance(state, Build):
             t = state.teams
@@ -104,14 +105,14 @@ class BuildView(CardView):
                     notes.setdefault(n, []).append(word)
         for side, title, color, fighters in ((0, "YOUR TEAM", "teal", [situation.me, *situation.allies]),
                                              (1, "ENEMY TEAM", "red", situation.enemies)):
-            col = tk.Frame(box, bg=C["panel"])
+            col = Frame(box, bg=C["panel"])
             col.pack(side="left", fill="x", expand=True, anchor="n", padx=px(10), pady=px(8))
             self._label(col, title, "small", color).pack(anchor="w")
             strip = self._line(col, pady=(px(4), 0))
             for n, fighter in enumerate(fighters):
                 me = side == 0 and n == 0
                 name = fighter.champ["name"]
-                cell = tk.Frame(strip, bg=C["panel"])
+                cell = Frame(strip, bg=C["panel"])
                 cell.pack(side="left", padx=(0, px(10)), anchor="n")
                 self.screen._icon_tile(cell, name, px(40), C["gold"] if me else C["panel"], C["panel"]).pack()
                 self._label(cell, name if len(name) <= 13 else name[:12] + "…", "small").pack()
@@ -121,13 +122,14 @@ class BuildView(CardView):
                     line = self._line(cell, anchor="center")
                     mark = self.app.icons.badge(status, px(15))
                     if mark:
-                        tk.Label(line, image=mark, bg=C["panel"], bd=0).pack(side="left", padx=(0, px(4)))
+                        Label(line, image=mark, bg=C["panel"], bd=0).pack(side="left", padx=(0, px(4)))
                     self._label(line, who if len(who) <= 14 else who[:13] + "…", "small", "text").pack(side="left")
                 if note or not who:
                     self._label(cell, note, "small", "gold" if me else "yellow").pack()
 
     # ---- left: the build
 
+    @paints("left")
     def paint_build(self, state, situation: Situation) -> None:
         px, s, box = self.px, self.s, self.screen.left
         name = situation.me.champ["name"]
@@ -157,7 +159,7 @@ class BuildView(CardView):
             line = self._line(box, padx=px(14), pady=(px(2), px(4)))
             self._label(line, "Start with", fg="muted").pack(side="left", padx=(0, px(8)))
             self._items(line, state.start, 22)
-        grid = tk.Frame(box, bg=C["panel"])
+        grid = Frame(box, bg=C["panel"])
         grid.pack(fill="x", padx=px(8), pady=(px(2), px(6)))
         grid.grid_columnconfigure(2, weight=1)
         if state.pro_games:
@@ -167,14 +169,14 @@ class BuildView(CardView):
             following = state.next is not None and row.item.id == state.next.id
             self._label(grid, "✓" if row.owned else str(r), "h2", "green" if row.owned else "gold" if following else "muted").grid(
                 row=r, column=0, sticky="e", padx=px(5))
-            tile = tk.Frame(grid, bg=C["gold"] if following else C["panel"], padx=px(2), pady=px(2))
+            tile = Frame(grid, bg=C["gold"] if following else C["panel"], padx=px(2), pady=px(2))
             tile.grid(row=r, column=1, pady=px(2))
             photo = self.item_picture(row.item, 32, grey=row.owned)
             if photo:
-                tk.Label(tile, image=photo, bg=C["card"], bd=0).pack()
+                Label(tile, image=photo, bg=C["card"], bd=0).pack()
             else:
-                tk.Frame(tile, bg=C["card"], width=px(32), height=px(32)).pack()
-            cell = tk.Frame(grid, bg=C["panel"])
+                Frame(tile, bg=C["card"], width=px(32), height=px(32)).pack()
+            cell = Frame(grid, bg=C["panel"])
             cell.grid(row=r, column=2, sticky="we", padx=px(6))
             self._label(cell, row.item.name, "h2", "muted" if row.owned else "gold" if following else "text").pack(anchor="w")
             line = self._line(cell)
@@ -217,11 +219,12 @@ class BuildView(CardView):
         for item, count in Counter(items).items():
             photo = self.item_picture(item, size)
             if photo:
-                tk.Label(line, image=photo, bg=C["panel"], bd=0).pack(side="left")
+                Label(line, image=photo, bg=C["panel"], bd=0).pack(side="left")
             self._label(line, (f"{count}× " if count > 1 else "") + item.name).pack(side="left", padx=(self.px(4), self.px(12)))
 
     # ---- right: why
 
+    @paints("right")
     def paint_why(self, state, situation: Situation) -> None:
         px, box = self.px, self.screen.right
         self.screen._card_head(box, "What decides it", "what they play and, as the game goes on, what they buy")
@@ -230,10 +233,8 @@ class BuildView(CardView):
         t = state.teams
         physical = round(20 * t.physical) * 5
         self._label(box, "THEIR DAMAGE", "small", "muted").pack(anchor="w", padx=px(14), pady=(px(6), px(3)))
-        bar = tk.Canvas(box, height=px(22), bg=C["card"], highlightthickness=0)
-        bar.pack(fill="x", padx=px(14))
 
-        def draw(_e=None) -> None:
+        def draw(bar, physical: int) -> None:
             width, height = bar.winfo_width(), bar.winfo_height()
             bar.delete("all")
             edge = width * physical / 100
@@ -243,8 +244,8 @@ class BuildView(CardView):
                 if share >= 25:
                     bar.create_text(x, height / 2, text=f"{share}% {word}", anchor=anchor, fill="#ffffff", font=self.f["small"])
 
-        bar.bind("<Configure>", draw)
-        grid = tk.Frame(box, bg=C["panel"])
+        Drawing(box, draw, physical, height=px(22), bg=C["card"]).pack(fill="x", padx=px(14))
+        grid = Frame(box, bg=C["panel"])
         grid.pack(fill="x", padx=px(9), pady=(px(10), 0))
         grid.grid_columnconfigure(1, weight=1)
         lines = [("Hard to kill", ", ".join(dict.fromkeys(t.armored + t.resistant + t.healthy)), "")]
@@ -256,7 +257,7 @@ class BuildView(CardView):
         lines.append(("Your team", yours + (f", hardly any {t.we_lack} damage" if t.we_lack else ""), ""))
         for r, (what, who, note) in enumerate(line for line in lines if line[1]):
             self._label(grid, what, "body", "muted").grid(row=r, column=0, sticky="nw", padx=px(5), pady=px(3))
-            cell = tk.Frame(grid, bg=C["panel"])
+            cell = Frame(grid, bg=C["panel"])
             cell.grid(row=r, column=1, sticky="we", padx=px(8), pady=px(3))
             self._label(cell, who, "body", wraplength=px(380), justify="left").pack(anchor="w")
             if note:

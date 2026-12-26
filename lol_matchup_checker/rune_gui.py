@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import tkinter as tk
 from dataclasses import dataclass
 
 from .build_gui import CardView
 from .gui import C
 from .runes import SHARDS, Advice, Rune, Setup
+from .sheet import Frame, Label, paints
 
 
 @dataclass
@@ -45,6 +45,7 @@ class RuneView(CardView):
 
     # ---- left: the page to take
 
+    @paints("left")
     def paint(self, state: RuneState) -> None:
         px, box, name = self.px, self.screen.left, state.champ["name"]
         advice = state.advice
@@ -58,7 +59,7 @@ class RuneView(CardView):
         if not self.s.rune_asked:
             self._ask(box, "This is a rune suggestion. Keep it?", self.screen.keep_runes)
         runes, page = self.s.builds.runes, advice.page
-        grid = tk.Frame(box, bg=C["panel"])
+        grid = Frame(box, bg=C["panel"])
         grid.pack(anchor="w", padx=px(12), pady=(px(2), 0))
         chosen = [runes.by_id[i] for i in page.runes]
         r = 0
@@ -70,18 +71,18 @@ class RuneView(CardView):
                 taken = next((o for o in options if o in chosen), None)
                 if taken is None:
                     continue  # the row of the second tree nothing is taken from
-                strip = tk.Frame(grid, bg=C["panel"])
+                strip = Frame(grid, bg=C["panel"])
                 strip.grid(row=r, column=0, sticky="w", pady=px(1))
                 size = 34 if main and options is runes.rows[tree][0] else 26
                 for option in options:  # the whole row as in League, so you find it at a glance
                     on = option is taken
-                    tile = tk.Frame(strip, bg=C["gold"] if on else C["panel"], padx=px(2), pady=px(2))
+                    tile = Frame(strip, bg=C["gold"] if on else C["panel"], padx=px(2), pady=px(2))
                     tile.pack(side="left", padx=(0, px(4)))
                     photo = self.picture(option, size, grey=not on)
                     if photo:
-                        tk.Label(tile, image=photo, bg=C["card"] if on else C["panel"], bd=0).pack()
+                        Label(tile, image=photo, bg=C["card"] if on else C["panel"], bd=0).pack()
                     else:
-                        tk.Frame(tile, bg=C["card"], width=px(size), height=px(size)).pack()
+                        Frame(tile, bg=C["card"], width=px(size), height=px(size)).pack()
                 self._label(grid, taken.name, "h2").grid(row=r, column=1, sticky="w", padx=(px(12), 0))
                 r += 1
         if page.shards:
@@ -99,11 +100,12 @@ class RuneView(CardView):
         for item in items[:4]:
             photo = self.item_picture(item, 22)
             if photo:
-                tk.Label(line, image=photo, bg=line.cget("bg"), bd=0).pack(side="left")
+                Label(line, image=photo, bg=line.cget("bg"), bd=0).pack(side="left")
             self._label(line, item.name, "small").pack(side="left", padx=(self.px(4), self.px(10)))
 
     # ---- right: your matchup, other pages
 
+    @paints("right")
     def paint_other(self, state: RuneState, ans) -> None:
         px, box = self.px, self.screen.right
         mine = self._matchup(ans)
@@ -111,7 +113,7 @@ class RuneView(CardView):
             self.screen._card_head(box, f"You vs {ans.enemy}", "your champion's win rate in this matchup", ans.enemy)
             line = self._line(box, padx=px(14), pady=(px(2), px(6)))
             self._label(line, f"{mine.win_rate:.1f}%", "h1").pack(side="left")
-            self.app._rating_badge(line, mine.rating).pack(side="left", padx=px(10))
+            self.screen.badge(line, mine.rating).pack(side="left", padx=px(10))
             vs = "" if mine.vs_usual is None else f"{mine.vs_usual:+.1f} vs usual  ·  "
             self._label(line, f"{vs}{mine.games:,} games", fg="muted").pack(side="left")
         else:
@@ -123,13 +125,13 @@ class RuneView(CardView):
         if advice.others:
             self._label(box, "OTHER RUNE PAGES", "small", "gold").pack(anchor="w", padx=px(14), pady=(px(10), px(2)))
         for page, note in advice.others[:3]:
-            card = tk.Frame(box, bg=C["panel"])
+            card = Frame(box, bg=C["panel"])
             card.pack(anchor="w", fill="x", padx=px(14), pady=(px(4), px(6)))
             line = self._line(card)
             for n, rune in enumerate(runes.by_id[i] for i in page.runes):
                 photo = self.picture(rune, 32 if n == 0 else 22)
                 if photo:
-                    tk.Label(line, image=photo, bg=C["panel"], bd=0).pack(side="left", padx=(0, px(6)))
+                    Label(line, image=photo, bg=C["panel"], bd=0).pack(side="left", padx=(0, px(6)))
             names = [runes.by_id[i].name for i in page.runes]
             self._label(card, names[0], "h2").pack(anchor="w")
             self._label(card, ", ".join(names[1:]), "small", wraplength=px(480), justify="left").pack(anchor="w")

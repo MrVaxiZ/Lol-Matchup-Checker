@@ -101,7 +101,7 @@ def page(url: str) -> bytes:
     if url.startswith("https://mid.gg/"):
         path = url[len("https://mid.gg"):]
         if path == "/streamers":
-            return "".join(f'<a href="/streamer/{slug}"><img alt=""><b>{name}</b><span>Twitch</span><span>{n} VODs</span></a>'
+            return "".join(f'<a href="/streamer/{slug}"><img alt="{name} avatar"><span>Twitch</span><b>{name}</b><span>{n:,} VODs</span></a>'
                            for slug, name, n in [*MID_PLAYERS, ("agurin", "agurin", 611), ("loltyler1", "loltyler1", 7248)]).encode()
         if path in ("/streamer/raidergo", "/streamer/agurin"):
             return (b'<a href="https://www.twitch.tv/x">Twitch</a><a href="/lol/profile/euw/RaiderGO-TWTV1">EUW profile</a>' if "raidergo" in path
@@ -142,10 +142,17 @@ def mid_page(path: str) -> str:
     out = [f"<h3>{head}</h3><p>{line}</p><p>Runes</p>{named(runes)}<p>{trees}</p><p>Core items</p>{named(items)}"
            for head, line, runes, trees, items in MID_PAGES[path]]
     champ = path.rsplit("/", 1)[1]
-    links = "".join(f'<a href="/streamer/{slug}/{champ}"><img alt="{name}"><b>{name}</b><span>{n} {champ} VODs</span></a>'
-                    for slug, name, n in MID_PLAYERS) if path.startswith("/champion/") else ""
+    # like the real page: pictures at the top, then the list, with a second link only for those with their own page
+    others = [("broxah", "Broxah", 4), ("sponge", "Sponge", 1)]
+    links = ("".join(f'<a href="https://mid.gg/streamer/{slug}{own}"><img alt=""></a>' for slug, own in
+                     [*((slug, f"/{champ}") for slug, _name, _n in MID_PLAYERS), ("broxah", "")])
+             + "<h2>30 streamers</h2><h2>Streamers who play it</h2>"
+             + "".join(f'<div><a href="https://mid.gg/streamer/{slug}"><img alt="{name} avatar"><span>Twitch</span><b>{name}</b></a>'
+                       + (f'<a href="https://mid.gg/streamer/{slug}/{champ}">{n} {champ} VODs</a>' if own else
+                          f'<span>{n} {champ} VOD{"s" if n > 1 else ""}</span>') + "<span>Master</span></div>"
+                       for own, group in ((True, MID_PLAYERS), (False, others)) for slug, name, n in group)
+             ) if path.startswith("/champion/") else ""
     return ("<html><head><title>MID.GG</title></head><body><nav><a href='/streamers'>Streamers</a></nav>" + "".join(out) + links
-            + '<a href="/streamer/broxah"><b>Broxah</b><span>4 VODs</span></a>'
             + f'<div>Victory vs Fiora <a href="/streamer/raidergo/vod/296">Watch game</a></div><a href="/champion/{champ}/vs/Garen">Garen</a></body></html>')
 
 

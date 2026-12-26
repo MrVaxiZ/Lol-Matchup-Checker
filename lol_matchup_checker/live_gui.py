@@ -21,6 +21,7 @@ from .deeplol import SERVERS
 from .ingame import Game, GameWatcher
 from .build_gui import BuildView
 from .rune_gui import RuneState, RuneView
+from .sheet import Button, Frame, Label, Node, Other, Sheet, paints
 
 LANE_LABELS = {Lane.TOP: "TOP", Lane.JG: "JUNGLE", Lane.MID: "MID", Lane.ADC: "ADC", Lane.SUP: "SUPPORT"}
 GUI_LANE_KEYS = {"top": Lane.TOP, "jg": Lane.JG, "mid": Lane.MID, "adc": Lane.ADC, "sup": Lane.SUP}
@@ -74,10 +75,6 @@ class HelpTip:
         self.w.bind("<Enter>", lambda e: self.show())
         self.w.bind("<Leave>", lambda e: self.hide())
         self.w.bind("<Button-1>", lambda e: self.hide() if self.tip else self.show())
-
-    def pack(self, **kw):
-        self.w.pack(**kw)
-        return self
 
     def show(self) -> None:
         if self.tip or not self.w.winfo_exists():
@@ -249,7 +246,7 @@ class LiveState:
     def like_for(self, cid: int) -> tuple[str, str]:
         """The player to build like on this champion: (key, name), empty for all pros."""
         key, name = self.like.get(self.name(cid)) or ("", "")
-        return key, name
+        return key, name.removesuffix(" avatar")
 
     def status_of(self, cid: int) -> str:
         """Is the chosen player a pro or a streamer?"""
@@ -484,8 +481,8 @@ class LiveScreen:
         prow.pack(fill="x", pady=(px(10), 0))
         self.pool_title = tk.Label(prow, text="", font=f["small"], fg=C["muted"], bg=C["bg"])
         self.pool_title.pack(side="left", padx=(0, px(8)))
-        self.pool_strip = tk.Frame(prow, bg=C["bg"])
-        self.pool_strip.pack(side="left")
+        self.pool_strip = Sheet(tk.Frame(prow, bg=C["bg"]))
+        self.pool_strip.widget.pack(side="left")
         self.pool_var = tk.StringVar()
         self.pool_hint = tk.StringVar()
         self._entry(prow, self.pool_var, self.pool_hint, "+ add a champion", self.add_to_pool, width=16)
@@ -498,11 +495,11 @@ class LiveScreen:
         self._entry(erow, self.enemy_var, self.enemy_hint, "type a name, Enter", self.set_manual_enemy, width=16)
 
         # teams
-        self.teams = tk.Frame(body, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["line"])
-        self.teams.pack(fill="x", pady=(px(12), 0))
+        self.teams = Sheet(tk.Frame(body, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["line"]))
+        self.teams.widget.pack(fill="x", pady=(px(12), 0))
 
         # ban suggestion (only while you still have to ban)
-        self.ban_box = tk.Frame(body, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["gold_dim"])
+        self.ban_box = Sheet(tk.Frame(body, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["gold_dim"]))
 
         # results
         cols = tk.Frame(body, bg=C["bg"])
@@ -511,10 +508,10 @@ class LiveScreen:
         cols.grid_columnconfigure(0, weight=1, uniform="c")
         cols.grid_columnconfigure(1, weight=1, uniform="c")
         cols.grid_rowconfigure(0, weight=1)
-        self.left = tk.Frame(cols, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["line"])
-        self.left.grid(row=0, column=0, sticky="nsew", padx=(0, px(6)))
-        self.right = tk.Frame(cols, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["line"])
-        self.right.grid(row=0, column=1, sticky="nsew", padx=(px(6), 0))
+        self.left = Sheet(tk.Frame(cols, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["line"]))
+        self.left.widget.grid(row=0, column=0, sticky="nsew", padx=(0, px(6)))
+        self.right = Sheet(tk.Frame(cols, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["line"]))
+        self.right.widget.grid(row=0, column=1, sticky="nsew", padx=(px(6), 0))
 
     def options_menu(self, button) -> tk.Menu:
         app, s = self.app, self.s
@@ -843,39 +840,38 @@ class LiveScreen:
                 parts.append(f"⚠ {len(d.failed)} download(s) failed")
             self.data_lbl.configure(text="  ·  ".join(parts), fg=C["yellow"] if d.failed else C["muted"])
         self.pool_title.configure(text=f"YOUR {LANE_LABELS[lane]} POOL")
-        for w in self.pool_strip.winfo_children():
-            w.destroy()
+        self.paint_pool(lane)
+
+    @paints("pool_strip")
+    def paint_pool(self, lane: Lane) -> None:
+        C, s, d = self.C, self.s, self.s.data
         for name in s.pool(lane):
-            chip = tk.Frame(self.pool_strip, bg=C["card"], cursor="hand2")
+            chip = Frame(self.pool_strip, bg=C["card"], cursor="hand2")
             chip.pack(side="left", padx=(0, self.px(6)))
             parts = []
             photo = self.app.icons.get(name, self.px(22))
             if photo:
-                parts.append(tk.Label(chip, image=photo, bg=C["card"]))
+                parts.append(Label(chip, image=photo, bg=C["card"]))
             ok = d and name in d.files
-            parts.append(tk.Label(chip, text=f"{name}  ✕", fg=C["text"] if ok else C["muted"], bg=C["card"], font=self.f["body"]))
+            parts.append(Label(chip, text=f"{name}  ✕", fg=C["text"] if ok else C["muted"], bg=C["card"], font=self.f["body"]))
             for p in parts:
                 p.pack(side="left", padx=(self.px(4), 0), pady=self.px(2))
             for w in (chip, *parts):
                 w.bind("<Button-1>", lambda e, n=name: self.remove_from_pool(n))
 
-    def _icon_tile(self, parent, name: str | None, size: int, border: str, bg: str) -> tk.Label:
-        holder = tk.Frame(parent, bg=border, padx=self.px(2), pady=self.px(2))
+    def _icon_tile(self, parent, name: str | None, size: int, border: str, bg: str) -> Node:
+        holder = Frame(parent, bg=border, padx=self.px(2), pady=self.px(2))
         photo = self.app.icons.get(name, size) if name else None
-        lbl = tk.Label(holder, bg=self.C["card"], width=size, height=size, bd=0)
-        lbl._blank = tk.PhotoImage(width=1, height=1)
-        lbl.configure(image=photo or lbl._blank, text="" if photo else ((name or "?")[:2]), compound="center",
-                      fg=self.C["muted"], font=self.f["h2"])
-        lbl.pack()
+        Label(holder, bg=self.C["card"], width=size, height=size, bd=0, image=photo or self.app.icons.blank(1),
+              text="" if photo else ((name or "?")[:2]), compound="center", fg=self.C["muted"], font=self.f["h2"]).pack()
         return holder
 
+    @paints("teams")
     def paint_teams(self, ans: Answer | None, hints: list[tuple[str, list[str]]]) -> None:
         C, px, f, s = self.C, self.px, self.f, self.s
-        for w in self.teams.winfo_children():
-            w.destroy()
         d = s.draft
         if not d:
-            tk.Label(self.teams, text="Teams show up here during champ select. Everything for your role is loaded "
+            Label(self.teams, text="Teams show up here during champ select. Everything for your role is loaded "
                                       "in advance, so the answer appears the moment your opponent locks in.",
                      font=f["body"], fg=C["muted"], bg=C["panel"]).pack(padx=px(12), pady=px(14))
             return
@@ -883,21 +879,21 @@ class LiveScreen:
         enemy = ans.enemy if ans else None
         chances = s.data.lane_chances(d.enemy_ids) if s.data else {}
         for side, (title, players) in enumerate((("YOUR TEAM", d.allies), ("ENEMY TEAM", d.enemies))):
-            col = tk.Frame(self.teams, bg=C["panel"])
+            col = Frame(self.teams, bg=C["panel"])
             col.pack(side="left", fill="x", expand=True, anchor="n", padx=px(10), pady=px(8))
-            head = tk.Frame(col, bg=C["panel"])
+            head = Frame(col, bg=C["panel"])
             head.pack(anchor="w")
-            tk.Label(head, text=title, font=f["small"], fg=C["red"] if side else C["teal"], bg=C["panel"]).pack(side="left")
+            Label(head, text=title, font=f["small"], fg=C["red"] if side else C["teal"], bg=C["panel"]).pack(side="left")
             if side and d.enemy_ids:
-                HelpTip(self, head, "roles", C["panel"]).pack(side="left", padx=(px(5), 0))
-                tk.Label(head, text="  click to change" if not s.chosen_enemy else "  click again to undo",
+                self.help_mark(head, "roles").pack(side="left", padx=(px(5), 0))
+                Label(head, text="  click to change" if not s.chosen_enemy else "  click again to undo",
                          font=f["small"], fg=C["muted"], bg=C["panel"]).pack(side="left")
-            strip = tk.Frame(col, bg=C["panel"])
+            strip = Frame(col, bg=C["panel"])
             strip.pack(anchor="w", pady=(px(4), 0))
             for p in players:
                 cid = p.champion or p.intent
                 name = s.name(cid) if cid else None
-                cell = tk.Frame(strip, bg=C["panel"])
+                cell = Frame(strip, bg=C["panel"])
                 cell.pack(side="left", padx=(0, px(10)))
                 if side == 0:
                     top = LANE_LABELS.get(p.lane, "?") if p.lane else "—"
@@ -914,83 +910,86 @@ class LiveScreen:
                     note = name or ""
                 border = C["gold"] if hi else C["panel"]
                 self._icon_tile(cell, name, size, border, C["panel"]).pack()
-                tk.Label(cell, text=sub, font=f["small"], fg=C["gold"] if hi else C["muted"], bg=C["panel"]).pack()
-                tk.Label(cell, text=note if len(note) <= 13 else note[:12] + "…", font=f["small"],
+                Label(cell, text=sub, font=f["small"], fg=C["gold"] if hi else C["muted"], bg=C["panel"]).pack()
+                Label(cell, text=note if len(note) <= 13 else note[:12] + "…", font=f["small"],
                          fg=C["text"] if p.locked or (side and name) else C["muted"], bg=C["panel"]).pack()
                 if side and name:  # enemies are clickable: "that one is my laner"
-                    for w in [cell, *cell.winfo_children(), *cell.winfo_children()[0].winfo_children()]:
+                    for w in [cell, *cell.children, *cell.children[0].children]:
                         w.configure(cursor="hand2")
                         w.bind("<Button-1>", lambda e, n=name: self.choose_enemy(n))
             if side == 0 and hints:
-                line = tk.Frame(col, bg=C["panel"])
+                line = Frame(col, bg=C["panel"])
                 line.pack(anchor="w", pady=(px(4), 0))
                 text = "Your team has " + " and ".join(gap for gap, _who in hints) + " yet"
-                tk.Label(line, text=text, font=f["small"], fg=C["yellow"], bg=C["panel"]).pack(side="left")
+                Label(line, text=text, font=f["small"], fg=C["yellow"], bg=C["panel"]).pack(side="left")
                 who = list(dict.fromkeys(n for _gap, names in hints for n in names
                                          if all(n in other for _g, other in hints))) or hints[0][1]
                 if who:
-                    tk.Label(line, text="  ·  you could add it with " + ", ".join(who[:3]), font=f["small"],
+                    Label(line, text="  ·  you could add it with " + ", ".join(who[:3]), font=f["small"],
                              fg=C["muted"], bg=C["panel"]).pack(side="left")
-                HelpTip(self, line, "team", C["panel"]).pack(side="left", padx=px(5))
+                self.help_mark(line, "team").pack(side="left", padx=px(5))
 
+    @paints("ban_box")
     def paint_bans(self, lane: Lane, bans) -> None:
         C, px, f = self.C, self.px, self.f
         box = self.ban_box
-        for w in box.winfo_children():
-            w.destroy()
         if not bans:
-            box.pack_forget()
+            box.widget.pack_forget()
             return
-        box.pack(fill="x", pady=(px(10), 0), before=self.cols)
-        row = tk.Frame(box, bg=C["panel"])
+        box.widget.pack(fill="x", pady=(px(10), 0), before=self.cols)
+        row = Frame(box, bg=C["panel"])
         row.pack(fill="x", padx=px(12), pady=px(8))
-        tk.Label(row, text="BAN SUGGESTION", font=f["small"], fg=C["gold"], bg=C["panel"]).pack(side="left")
-        HelpTip(self, row, "ban", C["panel"]).pack(side="left", padx=(px(5), px(14)))
+        Label(row, text="BAN SUGGESTION", font=f["small"], fg=C["gold"], bg=C["panel"]).pack(side="left")
+        self.help_mark(row, "ban").pack(side="left", padx=(px(5), px(14)))
         for i, b in enumerate(bans):
-            cell = tk.Frame(row, bg=C["panel"])
+            cell = Frame(row, bg=C["panel"])
             cell.pack(side="left", padx=(0, px(22)))
             self._icon_tile(cell, b.champion, px(34 if i == 0 else 26), C["gold"] if i == 0 else C["panel"], C["panel"]).pack(side="left")
-            txt = tk.Frame(cell, bg=C["panel"])
+            txt = Frame(cell, bg=C["panel"])
             txt.pack(side="left", padx=(px(8), 0))
-            tk.Label(txt, text=b.champion, font=f["h2"] if i == 0 else f["body"], fg=C["text"] if i == 0 else C["muted"],
+            Label(txt, text=b.champion, font=f["h2"] if i == 0 else f["body"], fg=C["text"] if i == 0 else C["muted"],
                      bg=C["panel"]).pack(anchor="w")
             mine, wr = b.worst
-            tk.Label(txt, text=f"{mine} only {wr:.1f}% vs it  ·  in {b.pick_rate:.0f}% of games" if i == 0
+            Label(txt, text=f"{mine} only {wr:.1f}% vs it  ·  in {b.pick_rate:.0f}% of games" if i == 0
                      else f"{mine} {wr:.1f}%", font=f["small"], fg=C["muted"], bg=C["panel"]).pack(anchor="w")
         if not self.s.ban_asked:
-            ask = tk.Frame(box, bg=C["card"])
+            ask = Frame(box, bg=C["card"])
             ask.pack(fill="x")
-            tk.Label(ask, text="This is a ban suggestion, based on your pool. Keep it?", font=f["body"], fg=C["text"],
+            Label(ask, text="This is a ban suggestion, based on your pool. Keep it?", font=f["body"], fg=C["text"],
                      bg=C["card"]).pack(side="left", padx=px(12), pady=px(6))
-            FlatButton(ask, "Keep it", lambda: self.keep_bans(True), bg=C["gold"], fg="#10151a", hover="#e0c48a",
+            Button(ask, "Keep it", lambda: self.keep_bans(True), bg=C["gold"], fg="#10151a", hover="#e0c48a",
                        font=f["btn"], padx=px(12), pady=px(3)).pack(side="left", padx=(px(4), px(6)))
-            FlatButton(ask, "Never show it again", lambda: self.keep_bans(False), bg=C["card"], fg=C["muted"],
+            Button(ask, "Never show it again", lambda: self.keep_bans(False), bg=C["card"], fg=C["muted"],
                        hover=C["hover"], font=f["body"], padx=px(10), pady=px(3)).pack(side="left")
-            tk.Label(ask, text="(you can turn it back on under ⚙ Options)", font=f["small"], fg=C["muted"],
+            Label(ask, text="(you can turn it back on under ⚙ Options)", font=f["small"], fg=C["muted"],
                      bg=C["card"]).pack(side="left", padx=px(8))
 
-    def help_mark(self, parent, key: str) -> HelpTip:
-        return HelpTip(self, parent, key, parent.cget("bg"))
+    def help_mark(self, parent, key: str) -> Node:
+        bg = parent.cget("bg")
+        return Other(parent, ("help", key, bg), lambda p: HelpTip(self, p, key, bg).w)
+
+    def badge(self, parent, rating: str, dim: bool = False) -> Node:
+        look = self.app.rating_look(rating)
+        return Label(parent, **{**look, **({"bg": self.C["card"], "fg": self.C["muted"]} if dim else {})})
 
     def _card_head(self, parent, title: str, sub: str, icon: str | None = None, help_key: str | None = None,
-                   border: str = "red") -> tk.Frame:
+                   border: str = "red") -> Node:
         C, px, f = self.C, self.px, self.f
-        for w in parent.winfo_children():
-            w.destroy()
-        head = tk.Frame(parent, bg=C["panel"])
+        head = Frame(parent, bg=C["panel"])
         head.pack(fill="x", padx=px(12), pady=(px(10), px(4)))
         if icon:
             self._icon_tile(head, icon, px(34), C[border], C["panel"]).pack(side="left", padx=(0, px(10)))
-        txt = tk.Frame(head, bg=C["panel"])
+        txt = Frame(head, bg=C["panel"])
         txt.pack(side="left")
-        tk.Label(txt, text=title, font=f["h1"], fg=C["text"], bg=C["panel"]).pack(anchor="w")
-        subrow = tk.Frame(txt, bg=C["panel"])
+        Label(txt, text=title, font=f["h1"], fg=C["text"], bg=C["panel"]).pack(anchor="w")
+        subrow = Frame(txt, bg=C["panel"])
         subrow.pack(anchor="w")
-        tk.Label(subrow, text=sub, font=f["small"], fg=C["muted"], bg=C["panel"]).pack(side="left")
+        Label(subrow, text=sub, font=f["small"], fg=C["muted"], bg=C["panel"]).pack(side="left")
         if help_key:
-            HelpTip(self, subrow, help_key, C["panel"]).pack(side="left", padx=px(5))
+            self.help_mark(subrow, help_key).pack(side="left", padx=px(5))
         return head
 
+    @paints("left")
     def paint_picks(self, lane: Lane, ans: Answer | None) -> None:
         C, px, f, s = self.C, self.px, self.f, self.s
         lane_word = LANE_LABELS[lane].lower()
@@ -1012,14 +1011,14 @@ class LiveScreen:
             self._card_head(self.left, waiting, sub)
             pool = s.pool(lane)
             if not pool:
-                tk.Label(self.left, text=f"Add the champions you play {lane_word} above (Enter adds the first match).",
+                Label(self.left, text=f"Add the champions you play {lane_word} above (Enter adds the first match).",
                          font=f["body"], fg=C["yellow"], bg=C["panel"]).pack(anchor="w", padx=px(14), pady=px(8))
             elif s.data:
                 ready = [n for n in pool if n in s.data.files]
                 text = (f"✓ Ready: u.gg data for your {lane_word} pool is loaded, so the answer "
                         "needs no download when it matters." if len(ready) == len(pool) and s.data.ranking
                         else f"Loading u.gg data for your {lane_word} pool ({len(ready)}/{len(pool)})…")
-                tk.Label(self.left, text=text, font=f["body"], fg=C["green"] if len(ready) == len(pool) else C["muted"],
+                Label(self.left, text=text, font=f["body"], fg=C["green"] if len(ready) == len(pool) else C["muted"],
                          bg=C["panel"], wraplength=px(500), justify="left").pack(anchor="w", padx=px(14), pady=px(10))
             self._timing_line()
             return
@@ -1030,18 +1029,19 @@ class LiveScreen:
                         ans.enemy, help_key="order")
         self._rows(self.left, ans.picks, my_pick=ans.my_pick, usual_help=True)
         if ans.missing:
-            tk.Label(self.left, text="still loading: " + ", ".join(ans.missing), font=f["small"], fg=C["yellow"],
+            Label(self.left, text="still loading: " + ", ".join(ans.missing), font=f["small"], fg=C["yellow"],
                      bg=C["panel"]).pack(anchor="w", padx=px(14))
         if not ans.picks and not ans.missing:
-            tk.Label(self.left, text=f"Add the champions you play {lane_word} above.", font=f["body"], fg=C["yellow"],
+            Label(self.left, text=f"Add the champions you play {lane_word} above.", font=f["body"], fg=C["yellow"],
                      bg=C["panel"]).pack(anchor="w", padx=px(14), pady=px(8))
         self._timing_line()
 
     def _timing_line(self) -> None:
-        self.timing_lbl = tk.Label(self.left, text=self.s.last_timing, font=self.f["small"], fg=self.C["gold"],
+        self.timing_lbl = Label(self.left, text=self.s.last_timing, font=self.f["small"], fg=self.C["gold"],
                                    bg=self.C["panel"], anchor="w")
         self.timing_lbl.pack(side="bottom", fill="x", padx=self.px(14), pady=(0, self.px(8)))
 
+    @paints("right")
     def paint_counters(self, lane: Lane, ans: Answer | None) -> None:
         C, px, f = self.C, self.px, self.f
         if not ans or not ans.enemy:
@@ -1049,32 +1049,32 @@ class LiveScreen:
             return
         self._card_head(self.right, f"Best counters vs {ans.enemy}", "their win rate against it  ·  ★ = in your pool")
         if ans.counters_loading:
-            tk.Label(self.right, text="loading…", font=f["body"], fg=C["muted"], bg=C["panel"]).pack(anchor="w", padx=px(14))
+            Label(self.right, text="loading…", font=f["body"], fg=C["muted"], bg=C["panel"]).pack(anchor="w", padx=px(14))
         self._rows(self.right, ans.counters)
 
     def _name_cell(self, grid, row: int, name: str, unavailable: str, mine: bool) -> None:
         C, f = self.C, self.f
-        cell = tk.Frame(grid, bg=C["panel"])
+        cell = Frame(grid, bg=C["panel"])
         cell.grid(row=row, column=2, sticky="we", padx=self.px(5))
         color = C["gold"] if mine else C["muted"] if unavailable else C["text"]
-        tk.Label(cell, text=name, font=f["h2"], fg=color, bg=C["panel"]).pack(side="left")
+        Label(cell, text=name, font=f["h2"], fg=color, bg=C["panel"]).pack(side="left")
         note = unavailable or ("← you" if mine else "")
         if note:
-            tk.Label(cell, text=note, font=f["small"], fg=C["gold"] if mine else C["muted"], bg=C["panel"]).pack(side="left", padx=self.px(4))
+            Label(cell, text=note, font=f["small"], fg=C["gold"] if mine else C["muted"], bg=C["panel"]).pack(side="left", padx=self.px(4))
 
     def _rows(self, parent, rows, my_pick: str | None = None, usual_help: bool = False) -> None:
         C, px, f, app = self.C, self.px, self.f, self.app
-        grid = tk.Frame(parent, bg=C["panel"])
+        grid = Frame(parent, bg=C["panel"])
         grid.pack(fill="x", padx=px(8), pady=(px(4), px(8)))
         if not rows:
             return
         yours = parent is self.left and any(self.s.your_games(r.champion) for r in rows)
         for col, label in enumerate(("", "", "Champion", "Win rate", "vs usual", "Games", "Your games" if yours else "", "")):
-            cell = tk.Frame(grid, bg=C["panel"])
+            cell = Frame(grid, bg=C["panel"])
             cell.grid(row=0, column=col, sticky="e" if col in (3, 4, 5, 6) else "w", padx=px(5))
             if col == 4 and usual_help:
-                HelpTip(self, cell, "usual", C["panel"]).pack(side="left", padx=(0, px(4)))
-            tk.Label(cell, text=label, font=f["small"], fg=C["muted"], bg=C["panel"]).pack(side="left")
+                self.help_mark(cell, "usual").pack(side="left", padx=(0, px(4)))
+            Label(cell, text=label, font=f["small"], fg=C["muted"], bg=C["panel"]).pack(side="left")
         grid.grid_columnconfigure(2, weight=1)
         n = 0
         for i, row in enumerate(rows, start=1):
@@ -1085,35 +1085,33 @@ class LiveScreen:
             fg = C["muted"] if dim else C["text"]
             gold = not dim and n <= 1
             mine = row.champion == my_pick
-            tk.Label(grid, text="" if dim else str(n), font=f["h2"], fg=C["gold"] if gold else C["muted"], bg=C["panel"]).grid(row=r, column=0, sticky="e", padx=px(5), pady=px(2))
+            Label(grid, text="" if dim else str(n), font=f["h2"], fg=C["gold"] if gold else C["muted"], bg=C["panel"]).grid(row=r, column=0, sticky="e", padx=px(5), pady=px(2))
             photo = app.icons.get(row.champion, px(28), grey=dim)
-            tk.Label(grid, image=photo, bg=C["panel"]).grid(row=r, column=1, padx=px(3)) if photo else None
+            Label(grid, image=photo, bg=C["panel"]).grid(row=r, column=1, padx=px(3)) if photo else None
             name = row.champion + (" ★" if row.in_pool and parent is self.right else "")
             self._name_cell(grid, r, name, row.unavailable, mine)
-            tk.Label(grid, text=f"{row.win_rate:.2f}%", font=f["h2"], fg=fg, bg=C["panel"]).grid(row=r, column=3, sticky="e", padx=px(5))
+            Label(grid, text=f"{row.win_rate:.2f}%", font=f["h2"], fg=fg, bg=C["panel"]).grid(row=r, column=3, sticky="e", padx=px(5))
             vs = row.vs_usual
-            tk.Label(grid, text="" if vs is None else f"{vs:+.1f}", font=f["cell"],
+            Label(grid, text="" if vs is None else f"{vs:+.1f}", font=f["cell"],
                      fg=C["muted"] if dim or vs is None else (C["green"] if vs >= 0 else C["red"]), bg=C["panel"]).grid(row=r, column=4, sticky="e", padx=px(5))
-            tk.Label(grid, text=f"{row.games:,}", font=f["body"], fg=C["muted"], bg=C["panel"]).grid(row=r, column=5, sticky="e", padx=px(5))
-            badge = app._rating_badge(grid, row.rating)
-            if dim:
-                badge.configure(bg=C["card"], fg=C["muted"])
+            Label(grid, text=f"{row.games:,}", font=f["body"], fg=C["muted"], bg=C["panel"]).grid(row=r, column=5, sticky="e", padx=px(5))
+            badge = self.badge(grid, row.rating, dim)
             if yours:
                 games = self.s.your_games(row.champion)
-                tk.Label(grid, text=games or "–", font=f["body"], fg=C["teal"] if games and not dim else C["muted"],
+                Label(grid, text=games or "–", font=f["body"], fg=C["teal"] if games and not dim else C["muted"],
                          bg=C["panel"]).grid(row=r, column=6, sticky="e", padx=px(5))
             badge.grid(row=r, column=7, padx=px(5), pady=px(2))
 
     def _safe_rows(self, parent, rows, my_pick: str | None) -> None:
         """The table for when your opponent isn't known yet."""
         C, px, f, app, s = self.C, self.px, self.f, self.app, self.s
-        grid = tk.Frame(parent, bg=C["panel"])
+        grid = Frame(parent, bg=C["panel"])
         grid.pack(fill="x", padx=px(8), pady=(px(4), px(8)))
         grid.grid_columnconfigure(2, weight=1)
         yours = any(s.your_games(r.champion) for r in rows)
 
         def cell(r, col, text, font, fg, sticky="w") -> None:
-            tk.Label(grid, text=text, font=font, fg=fg, bg=C["panel"]).grid(row=r, column=col, sticky=sticky, padx=px(5), pady=px(2))
+            Label(grid, text=text, font=font, fg=fg, bg=C["panel"]).grid(row=r, column=col, sticky=sticky, padx=px(5), pady=px(2))
 
         for col, label in ((2, "Champion"), (3, "Average"), (4, "Worst matchup"), (5, "Your games" if yours else "")):
             cell(0, col, label, f["small"], C["muted"], "w" if col in (2, 4) else "e")
@@ -1122,7 +1120,7 @@ class LiveScreen:
             cell(r, 0, "" if dim else str(r), f["h2"], C["gold"] if r == 1 and not dim else C["muted"], "e")
             photo = app.icons.get(row.champion, px(28), grey=dim)
             if photo:
-                tk.Label(grid, image=photo, bg=C["panel"]).grid(row=r, column=1, padx=px(3))
+                Label(grid, image=photo, bg=C["panel"]).grid(row=r, column=1, padx=px(3))
             self._name_cell(grid, r, row.champion, row.unavailable, mine)
             cell(r, 3, f"{row.win_rate:.1f}%", f["h2"], C["muted"] if dim else C["text"], "e")
             if row.worst:
@@ -1130,7 +1128,5 @@ class LiveScreen:
             if yours:
                 games = s.your_games(row.champion)
                 cell(r, 5, games or "–", f["body"], C["teal"] if games and not dim else C["muted"], "e")
-            badge = app._rating_badge(grid, row.rating)
-            if dim:
-                badge.configure(bg=C["card"], fg=C["muted"])
+            badge = self.badge(grid, row.rating, dim)
             badge.grid(row=r, column=6, padx=px(5), pady=px(2))

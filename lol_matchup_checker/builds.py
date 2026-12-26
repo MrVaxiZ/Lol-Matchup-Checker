@@ -738,12 +738,17 @@ class BuildData:
         self.overview: dict[int, dict] = {}
         self.failed: dict[str, str] = {}
         self.asked: dict[str, float] = {}
+        self.finished: set[str] = set()  # tried at least once: trying again doesn't take away what's on the screen
 
     def _start(self, key: str, job: Callable[[], object]) -> None:
         """Do it in the background, once. If it fails, it's tried again when asked for, at most every two minutes."""
         if self.live.clock() - self.asked.get(key, 0) >= RETRY_SECONDS:
             self.asked[key] = self.live.clock()
-            self.live._once(key, job).add_done_callback(lambda f: self.live.on_update())
+
+            def done(_f) -> None:
+                self.finished.add(key)
+                self.live.on_update()
+            self.live._once(key, job).add_done_callback(done)
 
     def prefetch(self, cid: int, like: tuple[str, str] = ("", "")) -> None:
         """Start loading everything about a champion (returns at once). like: the player's (key, name), see players()."""
@@ -777,7 +782,7 @@ class BuildData:
 
     def _tried(self, cid: int, key: str) -> bool:
         keys = [f"pro:{cid}", f"overview:{cid}"] + ([f"person:{cid}:{key}"] if key else [])
-        return all(self._done(k) for k in keys)
+        return all(k in self.finished or self._done(k) for k in keys)
 
     def ready(self, cid: int, key: str = "") -> bool:
         """Is there enough for a suggestion? (Everything tried, at least one source worked.)"""
@@ -942,7 +947,7 @@ class BuildData:
     def _load_mid(self, cid: int) -> None:
         file = f"mid_{cid}.json"
         cached = self.live._read(file)
-        if not cached or cached[1] >= MID_FRESH_HOURS * 3600:
+        if not cached or cached[1] >= MID_FRESH_HOURS * 3600 or _misread(p[1] for p in cached[0]["players"]):
             runes, items = self._get_runes(), self._get_items()
 
             def read(page: str) -> dict:
@@ -1060,7 +1065,7 @@ class BuildData:
     def _load_streamers(self) -> None:
         file = "streamers.json"
         cached = self.live._read(file)
-        if not cached or cached[1] >= STREAMERS_FRESH_HOURS * 3600:
+        if not cached or cached[1] >= STREAMERS_FRESH_HOURS * 3600 or _misread(p[1] for p in cached[0]):
             try:
                 found = self._site("MID.GG", f"{MID}/streamers", "", read_streamers)
                 if found:
@@ -1152,6 +1157,11 @@ class BuildData:
 
 
 _SERVER_NAMES = {platform: name for name, platform in SERVERS.items()}
+
+
+def _misread(names) -> bool:
+    """Saved by the first version, which took the picture's description for the name ("Canyon avatar")."""
+    return any(name.endswith(" avatar") for name in names)
 
 
 def _servers(p: Person | None) -> str:

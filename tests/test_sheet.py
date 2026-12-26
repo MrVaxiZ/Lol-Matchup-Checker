@@ -1,0 +1,321 @@
+"""Drawing again without flashing: only what's different is touched, and the result is the same as drawn from scratch."""
+
+import gc
+import io
+import random
+import time
+from types import SimpleNamespace
+
+import pytest
+
+tk = pytest.importorskip("tkinter")
+
+from fake_builds import CHAMPIONS, FakeDeepLol, game_data, page, with_builds  # noqa: E402
+from fake_league_client import session  # noqa: E402
+from fake_ugg import make_fetch  # noqa: E402
+from lol_matchup_checker import gui, ingame, live_gui, update_gui  # noqa: E402
+from lol_matchup_checker.builds import BuildData, icon_name  # noqa: E402
+from lol_matchup_checker.live import LiveData, parse_session  # noqa: E402
+from lol_matchup_checker.sheet import Button, Frame, Label, Sheet  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def root():
+    """One window for all tests here, like the app has. (Tk's objects mustn't be cleaned up by another thread.)"""
+    try:
+        window = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    window.geometry("1180x800+0+0")
+    gc.disable()
+    yield window
+    window.destroy()
+    gc.enable()
+    gc.collect()
+
+
+def look(widget) -> tuple:
+    """Everything that makes up a widget on the screen, with all that's in it."""
+    manager = widget.winfo_manager()
+    where = {k: str(v) for k, v in getattr(widget, f"{manager}_info")().items() if k != "in"} if manager in ("pack", "grid", "place") else {}
+    options = {k: str(widget.cget(k)) for k in widget.keys()}
+    drawn = [(widget.type(i), widget.coords(i), widget.itemcget(i, "fill")) for i in widget.find_all()] if isinstance(widget, tk.Canvas) else []
+    inside = [c for c in widget.winfo_children() if not isinstance(c, tk.Menu)]
+    packed = widget.pack_slaves()
+    inside.sort(key=lambda c: (packed.index(c) if c in packed else 999, *(int(c.grid_info().get(k, 0)) if c.grid_info() else 0 for k in ("row", "column"))))
+    columns = [widget.grid_columnconfigure(n)["weight"] for n in range(8)]
+    return (type(widget).__name__, manager, where, options, columns, drawn,
+            widget.winfo_ismapped() and (widget.winfo_x(), widget.winfo_y(), widget.winfo_width(), widget.winfo_height()), [look(c) for c in inside])
+
+
+def everything(widget) -> list:
+    return [widget, *(w for c in widget.winfo_children() for w in everything(c))]
+
+
+def difference(a, b, path="") -> str:
+    """Where two looks() differ, in short."""
+    if type(a) is not type(b) or not isinstance(a, (tuple, list, dict)):
+        return "" if a == b else f"{path}: {a!r} | {b!r}"
+    if len(a) != len(b):
+        return f"{path}: {len(a)} | {len(b)} parts: {str(a)[:200]} | {str(b)[:200]}"
+    if isinstance(a, dict):
+        return next((d for k in a if (d := difference(a[k], b.get(k), f"{path}/{k}"))), "")
+    return next((d for n, (x, y) in enumerate(zip(a, b)) if (d := difference(x, y, f"{path}/{n}"))), "")
+
+
+# ---- the sheet itself
+
+def test_only_the_difference_is_touched(root):
+    frame = tk.Frame(root, bg="#000000")
+    frame.pack()
+    sheet, pressed = Sheet(frame), []
+
+    def draw(gold, banner=False, colors=()):
+        sheet.begin()
+        Label(sheet, text="What to build").pack()
+        if banner:
+            Label(Frame(sheet, bg="#111111"), text="behind").pack()
+            sheet.children[-1].pack(fill="x")
+        rows = Frame(sheet, bg="#222222")
+        rows.pack()
+        for n in range(6):
+            Label(rows, text=f"item {n}", **({"fg": colors[n]} if n < len(colors) else {})).grid(row=n, column=0)
+        Label(sheet, text=f"{gold} gold to go").pack(side="bottom")
+        Button(sheet, "press", lambda: pressed.append(gold)).pack()
+        sheet.show()
+        root.update()
+    def named(start):
+        return next(w for w in everything(frame) if w.winfo_class() == "Label" and w.cget("text").startswith(start))
+    draw(500)
+    before, gold, button, first = everything(frame), named("500"), named("press"), named("item 0")
+    draw(450)
+    assert everything(frame) == before and gold.cget("text") == "450 gold to go"  # the very same widgets
+    button._command()
+    assert pressed == [450]  # a button does what the latest drawing says
+    draw(450, banner=True)
+    after = everything(frame)
+    assert set(before) < set(after) and len(after) == len(before) + 2
+    assert [w.winfo_class() for w in frame.pack_slaves()] == ["Label", "Frame", "Frame", "Label", "Label"]
+    draw(450, banner=False, colors=["#ff0000"])
+    assert everything(frame) == before and first.cget("fg") == "#ff0000"
+    draw(450)
+    assert first.cget("fg") == tk.Label(root).cget("fg")  # back to what it was without a color
+
+
+def test_random_changes_end_up_like_drawn_from_scratch(root):
+    rnd = random.Random(7)
+
+    def describe(parent, seed, depth=0):
+        r = random.Random(seed)
+        grid = r.random() < 0.4
+        for n in range(r.randint(1, 5)):
+            if r.random() < 0.25:
+                continue
+            if depth < 3 and r.random() < 0.45:
+                node = Frame(parent, bg=r.choice(["#101010", "#303030"]), **r.choice([{}, {"padx": 3}]))
+                describe(node, seed * 7 + n + r.randint(0, 1) * rnd.randint(0, 1), depth + 1)
+            elif r.random() < 0.2:
+                node = Button(parent, r.choice("xy"), print, padx=r.choice([2, 5]))
+            else:
+                node = Label(parent, text=r.choice(["a", "bb", "ccc"]) * r.randint(1, 3), **r.choice([{}, {"fg": "#00ff00"}, {"bg": "#0000ff"}]))
+            if grid:
+                node.grid(row=n, column=r.randint(0, 1), **r.choice([{}, {"sticky": "e"}, {"padx": (2, 4)}]))
+            elif r.random() < 0.1:
+                node.place(relx=1.0, rely=0.0, anchor="ne")
+            else:
+                node.pack(**r.choice([{}, {"side": "left"}, {"side": "bottom", "fill": "x"}, {"anchor": "w", "pady": 4}]))
+        if grid and r.random() < 0.5 and hasattr(parent, "grid_columnconfigure"):
+            parent.grid_columnconfigure(1, weight=1)
+
+    def frame():
+        f = tk.Frame(root, width=400, height=400, bg="#000000")
+        f.place(x=0, y=0, width=400, height=400)
+        return Sheet(f)
+    kept = frame()
+    for _ in range(150):
+        fresh, seed, state = frame(), rnd.randint(0, 25), rnd.getstate()
+        for sheet in (kept, fresh):
+            rnd.setstate(state)
+            sheet.begin()
+            top = Frame(sheet, bg="#000000")
+            describe(top, seed)
+            top.pack()
+            sheet.show()
+        root.update()
+        assert not difference(look(kept.widget)[-1], look(fresh.widget)[-1]), seed
+        fresh.widget.destroy()
+
+
+# ---- the real screen
+
+@pytest.fixture(scope="module")
+def app(root, tmp_path_factory):
+    from PIL import Image
+    tmp_path, monkeypatch = tmp_path_factory.mktemp("app"), pytest.MonkeyPatch()
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("LMC_LOCKFILE", str(tmp_path / "none"))
+    monkeypatch.setattr(gui.ChampionCatalog, "start", lambda self: None)
+    monkeypatch.setattr(update_gui, "Updates", lambda app: SimpleNamespace(check=lambda: None))
+    monkeypatch.setattr(gui.single, "listen", lambda show: None)
+    monkeypatch.setattr(live_gui.Watcher, "start", lambda self: None)
+    monkeypatch.setattr(ingame.GameWatcher, "start", lambda self: None)
+    site = FakeDeepLol()
+    fetch = with_builds(make_fetch({c["key"]: c["name"] for c in CHAMPIONS}), site)
+    monkeypatch.setattr(live_gui, "LiveData", lambda names, version, **kw: LiveData(
+        names, "16.24.1", fetch=fetch, cache_dir=tmp_path / "live", clock=lambda: site.now + time.monotonic(), **kw))
+
+    def picture(url):
+        if not url.endswith(".png"):
+            return page(url)
+        out = io.BytesIO()
+        Image.new("RGB", (64, 64), (hash(url) & 255, 90, 120)).save(out, "PNG")
+        return out.getvalue()
+    monkeypatch.setattr(live_gui, "BuildData", lambda live, champions: BuildData(live, champions, page=picture))
+    app = gui.App(root)
+    app.champions = CHAMPIONS
+    for c in CHAMPIONS:
+        app.icons.add(c["name"], picture("x.png"))
+    app.follow_league()
+    app.lane = "top"
+    app.live.saved_lane = live_gui.Lane.TOP
+    app.show_live()
+    for name in ("Darius", "Jinx", "Ahri"):
+        app.live_screen.add_to_pool(name)
+    yield app
+    app.live.stop()
+    monkeypatch.undo()
+
+
+def settle(app, done, seconds=8.0):
+    end = time.time() + seconds
+    while time.time() < end:
+        app.root.update()
+        if done():
+            app.root.update()
+            return
+        time.sleep(0.01)
+    raise AssertionError("not there in time")
+
+
+ALLIES = [("jungle", 64, True), ("top", 122, False), ("middle", 103, True), ("bottom", 222, False), ("utility", 117, False)]
+LOCKED = [(p, c, True) for p, c, _l in ALLIES]
+
+
+def champ_select(app, allies=ALLIES, enemies=(0, 0, 0, 0, 0), **kw):
+    s = app.live
+    s.phase = "ChampSelect"
+    s.draft = s.last_draft = parse_session(session(allies=allies, enemies=enemies, **kw))
+
+
+GAME = ([("Darius", "TOP", ["Doran's Shield"]), ("Lee Sin", "JUNGLE", []), ("Ahri", "MIDDLE", []), ("Jinx", "BOTTOM", []), ("Lulu", "UTILITY", [])],
+        [("Aatrox", "TOP", ["Phage"]), ("Sejuani", "JUNGLE", []), ("Zed", "MIDDLE", []), ("Kai'Sa", "BOTTOM", []), ("Leona", "UTILITY", [])])
+
+
+def in_game(app, gold, mine=(6, 50, 0, 0), theirs=(6, 50, 0, 0), items=("Doran's Shield",), seconds=400):
+    allies, enemies = [list(p) for p in GAME[0]], [list(p) for p in GAME[1]]
+    allies[0] = ["Darius", "TOP", list(items), mine]
+    enemies[0].append(theirs)
+    app.live.phase = "InProgress"
+    app.live.game = ingame.read_game(game_data("Darius", allies, enemies, gold, seconds))
+
+
+def sheets(app):
+    return {n: getattr(app.live_screen, n) for n in ("left", "right", "teams", "ban_box", "pool_strip")}
+
+
+def ready_in_game(app):
+    app.live.set_like(122, "", "")
+    app.live.was_behind = False
+    b = app.live.builds
+    in_game(app, 300)
+    app.live_screen.redraw()
+    settle(app, lambda: b.ready(122) and b.runes)
+    picture = next(iter(app.icons.raw.values()))
+    for name in [*map(icon_name, b.items.by_id.values()), *(f"rune {i}" for i in b.runes.by_id)]:
+        app.icons.add(name, picture)  # all there from the start: here it's only about the drawing
+    app.live_screen.redraw()
+    app.root.update()
+
+
+def test_gold_changes_only_a_text(app):
+    ready_in_game(app)
+    before = {n: everything(s.widget) for n, s in sheets(app).items()}
+    exposed = []
+    for w in sum(before.values(), []):
+        w.bind("<Expose>", lambda e: exposed.append(e.widget), add="+")
+        w.bind("<Unmap>", lambda e: exposed.append(e.widget), add="+")
+    texts = {w: w.cget("text") for w in sum(before.values(), []) if isinstance(w, tk.Label)}
+    in_game(app, 340)
+    app.live_screen.redraw()
+    app.root.update()
+    assert {n: everything(s.widget) for n, s in sheets(app).items()} == before  # not one widget was replaced
+    changed = [w.cget("text") for w, text in texts.items() if w.cget("text") != text]
+    assert changed and all("gold" in t for t in changed) and len(changed) == 1
+    assert not exposed
+    in_game(app, 420)  # enough for something: only that line gets longer
+    app.live_screen.redraw()
+    app.root.update()
+    after = sum((everything(s.widget) for s in sheets(app).values()), [])
+    assert set(sum(before.values(), [])) < set(after) and len(after) - len(texts) < 200
+
+
+def test_every_change_looks_like_drawn_from_scratch(app):
+    """Through all the screens, in any order: what's kept from before must not leave a trace."""
+    screen, s = app.live_screen, app.live
+    ready_in_game(app)
+    s.set_like(122, "mid:raidergo", "RaiderGO")
+    settle(app, lambda: s.builds.ready(122, "mid:raidergo"))
+    aatrox, ahead = (266, 0, 145, 0, 0), (9, 90, 4, 0)
+    settings = [
+        lambda: champ_select(app), lambda: champ_select(app, my_ban=0), lambda: champ_select(app, enemies=aatrox),
+        lambda: champ_select(app, LOCKED, aatrox), lambda: champ_select(app, LOCKED),
+        lambda: in_game(app, 300), lambda: in_game(app, 1200), lambda: in_game(app, 500, seconds=20),
+        lambda: in_game(app, 700, theirs=ahead), lambda: in_game(app, 200, theirs=ahead, items=("Doran's Shield", "Phage", "Boots")),
+        lambda: setattr(s, "draft", None) or setattr(s, "phase", "None"),
+        lambda: s.set_like(122, "mid:raidergo", "RaiderGO"), lambda: s.set_like(122, "", ""),
+        lambda: s.set_like(122, "riot:EUW1:Nobody#1", "Nobody"),
+        lambda: setattr(s, "build_asked", not s.build_asked), lambda: setattr(s, "rune_asked", not s.rune_asked),
+        lambda: setattr(s, "behind_asked", not s.behind_asked), lambda: setattr(s, "ban_asked", not s.ban_asked),
+        lambda: s.pool(s.lane()[0]).reverse(),
+    ]
+    for change in settings:  # everything that's needed is loaded before it's compared
+        change()
+        screen.redraw()
+        for _ in range(12):
+            app.root.update()
+            time.sleep(0.02)
+    settle(app, lambda: not [f for f in s.data._jobs.values() if not f.done()], 20)
+    rnd, seen = random.Random(3), set()
+    for _ in range(70):
+        change = rnd.choice(settings)
+        change()
+        for _ in range(3):
+            screen.redraw()
+            app.root.update()
+        patched = {n: look(sheet.widget) for n, sheet in sheets(app).items()}
+        for sheet in sheets(app).values():
+            for w in sheet.widget.winfo_children():
+                w.destroy()
+            sheet.shown = []
+        screen.sig.clear()
+        for _ in range(3):
+            screen.redraw()
+            app.root.update()
+        fresh = {n: look(sheet.widget) for n, sheet in sheets(app).items()}
+        for name in fresh:
+            assert not difference(patched[name], fresh[name]), (name, s.phase)
+        seen.add(patched["left"][-1][0][-1][1][-1][0][3]["text"] if patched["left"][-1] and len(patched["left"][-1][0][-1]) > 1 else "")
+    assert len(seen) >= 4, seen
+
+
+def test_trying_a_site_again_keeps_the_build(app):
+    """A site that's down is asked again every two minutes. Until it answers, the build stays where it is."""
+    ready_in_game(app)
+    builds = app.live.builds
+    before = everything(app.live_screen.left.widget)
+    from concurrent.futures import Future
+    builds.live._jobs["pro:122"] = Future()  # being tried again right now
+    in_game(app, 310)
+    app.live_screen.redraw()
+    app.root.update()
+    assert everything(app.live_screen.left.widget) == before

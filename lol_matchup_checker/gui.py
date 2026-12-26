@@ -1441,8 +1441,11 @@ class App:
     # ---------------------------------------------------------------- results
 
     def _rating_badge(self, parent, rating: str, text: str | None = None, width: int = 4) -> tk.Label:
+        return tk.Label(parent, **self.rating_look(rating, text, width))
+
+    def rating_look(self, rating: str, text: str | None = None, width: int = 4) -> dict:
         fill, font = RATING_STYLES.get(rating, RATING_STYLES["N/A"])
-        return tk.Label(parent, text=text or rating, bg=f"#{fill}", fg=f"#{font}", font=self.f["cell"], width=width)
+        return {"text": text or rating, "bg": f"#{fill}", "fg": f"#{font}", "font": self.f["cell"], "width": width}
 
     # ---- rating filter: click a rating in the legend to highlight only those, click again to reset
 
