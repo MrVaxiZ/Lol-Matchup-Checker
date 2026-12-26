@@ -7,17 +7,14 @@ from PyInstaller.utils.hooks import collect_all, collect_data_files
 
 ROOT = Path(SPECPATH).parent
 
-datas, binaries, hiddenimports = [], [], []
-# packages with data files / native parts / lazy imports PyInstaller can't see on its own
-for package in ("patchright", "scrapling", "browserforge", "apify_fingerprint_datapoints", "curl_cffi", "tld"):
-    d, b, h = collect_all(package)
-    datas += d
-    binaries += b
-    hiddenimports += h
+# curl_cffi has native parts PyInstaller can't see on its own
+datas, binaries, hiddenimports = collect_all("curl_cffi")
 datas += collect_data_files("lol_matchup_checker")  # window icon
 hiddenimports += ["lol_matchup_checker.gui", "lol_matchup_checker.live_gui", "lol_matchup_checker.live", "lol_matchup_checker.lcu",
                   "lol_matchup_checker.update_gui", "lol_matchup_checker.updater", "lol_matchup_checker.cli", "lol_matchup_checker.counters",
-                  "lol_matchup_checker.ugg_data"]
+                  "lol_matchup_checker.ugg_data", "lol_matchup_checker.player", "lol_matchup_checker.tray", "lol_matchup_checker.builds",
+                  "lol_matchup_checker.build_gui", "lol_matchup_checker.ingame", "lol_matchup_checker.runes", "lol_matchup_checker.rune_gui",
+                  "lol_matchup_checker.pages", "lol_matchup_checker.deeplol", "lol_matchup_checker.people_gui", "pystray._win32"]
 
 a = Analysis(
     [str(ROOT / "packaging" / "app_entry.py")],
@@ -25,14 +22,11 @@ a = Analysis(
     datas=datas,
     binaries=binaries,
     hiddenimports=hiddenimports,
-    # Scrapling's optional IPython shell and AI tools aren't used by this app.
-    excludes=["IPython", "mcp", "markdownify", "pytest", "matplotlib", "numpy", "pandas"],
+    excludes=["IPython", "pytest", "matplotlib", "numpy", "pandas", "lxml", "unittest", "pydoc"],  # optional extras of the libraries
     noarchive=False,
 )
 # A one-file exe unpacks everything in it on EVERY start, so what isn't needed to run is left out:
 SKIP = (
-    "playwright/driver/",  # Scrapling imports playwright only for type names; the browser runs through patchright
-    "patchright/driver/",  # Node.js, 107 MB: only for the browser fallback, downloaded on first use (browser.py)
     "_tcl_data/tzdata/", "_tcl_data/msgs/",  # ~740 tiny files: Tcl's own time zones and month names
     "PIL/_avif", "PIL/_webp",  # image formats this app never opens (AVIF alone is ~7 MB)
 )

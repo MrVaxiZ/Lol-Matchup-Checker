@@ -31,6 +31,10 @@ def make_fetch(names=NAMES, newest_share=0.12, calls: list | None = None, latest
     """fetch(url) like ugg_data._get_json. The newest patch (16_24) has only `newest_share` of the
     games of 16_23, like the day after a patch. Every champion gets Darius's real rows, nudged a bit."""
     base_raw = json.loads(FIXTURE.read_text())
+    for ranks in base_raw.values():  # the file has Emerald+; make up some other ranks
+        for rank, share in (("5", 0.6), ("12", 0.05)):
+            ranks[rank] = {role: [[[r[0], round(r[1] * share), round(r[2] * share)] for r in entry[0]], *entry[1:]]
+                           for role, entry in ranks["17"].items()}
 
     def matchups(cid: int, factor: float):
         raw = copy.deepcopy(base_raw)

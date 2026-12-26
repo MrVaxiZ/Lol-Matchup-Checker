@@ -1,16 +1,20 @@
 """Only one copy of the app at a time (Windows).
 
 The running app holds a named mutex. A second copy sees it, brings the first one's window to the
-front and closes. If the first one has no window (it's just closing, or it hangs), the second copy
+front and closes. If that window is hidden in the tray, the second copy signals the first one (a named
+event) to show it. If the first one doesn't answer (it's just closing, or it hangs), the second copy
 starts normally: opening the app must never end with nothing on the screen.
 """
 
 from __future__ import annotations
 
 import sys
+import threading
 import time
+from collections.abc import Callable
 
 MUTEX = "Local\\MrVaxiZ.LoLMatchupChecker"  # Local: one per logged-in Windows user
+SHOW = "Local\\MrVaxiZ.LoLMatchupChecker.Show"
 TITLE = "LoL Matchup Checker"
 WAIT_S = 5.0  # for the first copy's window, when both were started at almost the same time
 
@@ -18,17 +22,21 @@ _ALREADY_EXISTS, _ACCESS_DENIED = 183, 5
 _held = None
 
 
-def claim(wait_s: float = WAIT_S) -> bool:
-    """True: this is the only copy, go on. False: another one is open (now in front), so close."""
+def claim(wait_s: float = WAIT_S, quiet: bool = False) -> bool:
+    """True: this is the only copy, go on. False: another one is open (now in front), so close.
+    quiet: started by Windows, straight to the tray: close without bringing the other one up."""
     if sys.platform != "win32":
         return True
     try:
-        deadline = time.monotonic() + wait_s
+        deadline, asked = time.monotonic() + wait_s, False
         while True:
             if _take():
                 return True
-            if _show_other():
+            if quiet or _show_other():
                 return False
+            if not asked:
+                _ask_to_show()
+                asked = True
             if time.monotonic() > deadline:
                 return True
             time.sleep(0.05)
@@ -44,6 +52,43 @@ def release() -> None:
 
         ctypes.WinDLL("kernel32").CloseHandle(_held)
         _held = None
+
+
+def listen(show: Callable[[], None]) -> None:
+    """Call `show` (from a background thread) whenever a second copy asks for the window."""
+    if sys.platform != "win32":
+        return
+
+    def wait() -> None:
+        try:
+            kernel32, event = _event()
+            while kernel32.WaitForSingleObject(event, 0xFFFFFFFF) == 0:
+                show()
+        except Exception:  # noqa: BLE001 - a second copy then just starts normally
+            pass
+
+    threading.Thread(target=wait, daemon=True, name="second-copy").start()
+
+
+def _event():
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.CreateEventW.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.SetEvent.argtypes = [wintypes.HANDLE]
+    handle = kernel32.CreateEventW(None, False, False, SHOW)  # opens it if it exists; resets itself
+    if not handle:
+        raise OSError(ctypes.get_last_error(), "CreateEvent failed")
+    return kernel32, wintypes.HANDLE(handle)
+
+
+def _ask_to_show() -> None:
+    kernel32, event = _event()
+    kernel32.SetEvent(event)
+    kernel32.CloseHandle(event)
 
 
 def _take() -> bool:

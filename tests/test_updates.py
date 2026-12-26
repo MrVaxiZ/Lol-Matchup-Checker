@@ -124,7 +124,7 @@ class FakeApp:
     def __init__(self, skipped=None):
         self.waiting = []
         self.root = types.SimpleNamespace(after=lambda ms, fn: self.waiting.append(fn))
-        self.running, self.live = False, types.SimpleNamespace(draft=None, phase="Lobby")
+        self.running, self.hidden, self.live = False, False, types.SimpleNamespace(draft=None, phase="Lobby")
         self.settings = types.SimpleNamespace(data={"skip_version": skipped}, put=lambda k, v: self.settings.data.update({k: v}))
         self.paint_update_link = lambda: None
 
@@ -171,7 +171,10 @@ def test_never_during_champ_select(updates):
     u.handle("found", RELEASE)
     u.app.tick()
     assert u.log == []
-    u.app.live.phase = "InProgress"
+    u.app.live.phase, u.app.hidden = "InProgress", True  # nor while waiting in the tray
+    u.app.tick()
+    assert u.log == []
+    u.app.hidden = False
     u.app.tick()
     assert u.log == ["offer"]
     u.app.live.draft = object()  # champ select starts while it's open: it goes away, and comes back after

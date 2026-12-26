@@ -5,15 +5,16 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "lol-matchup-checker"
 version = "2.1.8"
-description = "Scrapes League of Legends matchup win rates from u.gg (through Cloudflare, via Scrapling) into an Excel sheet."
+description = "League of Legends matchup helper: your best pick during champ select, counters and matchup sheets, from u.gg's numbers."
 readme = "README.md"
 license = {text = "MIT"}
 authors = [{name = "MrVaxiZ"}]
 requires-python = ">=3.10"
 dependencies = [
-    "scrapling[fetchers]>=0.4.15",
+    "curl_cffi>=0.7",
     "openpyxl>=3.1",
     "Pillow>=10",
+    "pystray>=0.19; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

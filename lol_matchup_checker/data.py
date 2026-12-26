@@ -1,9 +1,11 @@
-"""Static data: lanes, u.gg endpoints, champion aliases and URL slugs."""
+"""Static data: lanes, champion aliases, patch names; and where the app keeps its files."""
 
 from __future__ import annotations
 
+import os
 import re
 from enum import Enum
+from pathlib import Path
 
 
 class Lane(str, Enum):
@@ -13,26 +15,6 @@ class Lane(str, Enum):
     ADC = "adc"
     SUP = "support"
 
-    @property
-    def tier_list_url(self) -> str:
-        return TIER_LIST_URLS[self]
-
-    def matchup_url(self, champ_against: str, champ_playing: str) -> str:
-        # u.gg shows the stats of the champion in the path *against* the `opp` champion,
-        # so the win rate on this page is ChampAgainst's win rate vs ChampPlaying.
-        return (
-            f"https://u.gg/lol/champions/{champion_slug(champ_against)}"
-            f"/build/{self.value}?opp={champion_slug(champ_playing)}"
-        )
-
-
-TIER_LIST_URLS: dict[Lane, str] = {
-    Lane.TOP: "https://u.gg/lol/top-lane-tier-list",
-    Lane.JG: "https://u.gg/lol/jungle-tier-list",
-    Lane.MID: "https://u.gg/lol/mid-lane-tier-list",
-    Lane.ADC: "https://u.gg/lol/adc-tier-list",
-    Lane.SUP: "https://u.gg/lol/support-tier-list",
-}
 
 LANE_INPUTS: dict[str, Lane] = {
     "top": Lane.TOP,
@@ -90,7 +72,7 @@ CHAMP_ALIASES: dict[str, str] = {
     "belveth": "Bel'Veth",
 }
 
-# u.gg URL slugs that are not simply "lowercase name with non-letters removed".
+# Short names (as in u.gg's addresses) that are not simply "lowercase name with non-letters removed".
 _SPECIAL_SLUGS: dict[str, str] = {
     "Nunu & Willump": "nunu",
     "Renata Glasc": "renata",
@@ -133,33 +115,15 @@ def normalize_patch(text: str) -> str:
     return patch_display(text)
 
 
-def with_patch(url: str, patch: str | None) -> str:
-    """Add u.gg's patch filter to a URL (patch 26.18 -> ?patch=16_18)."""
-    if not patch:
-        return url
-    return f"{url}{'&' if '?' in url else '?'}patch={patch_internal(patch)}"
-
-
-def fetch_known_champion_names(timeout: float = 10.0) -> dict[str, str]:
-    """slug -> display name for every champion, from Riot's public Data Dragon.
-    Only used to name champions that the tier list shows as icons. Returns {} on any failure."""
-    import json
-    import urllib.request
-
-    def get(url: str):
-        with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 (fixed https URLs)
-            return json.loads(resp.read().decode("utf-8"))
-
-    try:
-        version = get("https://ddragon.leagueoflegends.com/api/versions.json")[0]
-        champs = get(f"https://ddragon.leagueoflegends.com/cdn/{version}/data/en_US/champion.json")["data"]
-        return {champion_slug(c["name"]): c["name"] for c in champs.values()}
-    except Exception:
-        return {}
-
-
 def champion_slug(name: str) -> str:
     """'Kha'Zix' -> 'khazix', 'Dr. Mundo' -> 'drmundo', 'Nunu & Willump' -> 'nunu'."""
     if name in _SPECIAL_SLUGS:
         return _SPECIAL_SLUGS[name]
     return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def app_data_dir() -> Path:
+    """%LOCALAPPDATA%\\lol-matchup-checker on Windows, ~/.cache/lol-matchup-checker elsewhere."""
+    path = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / ".cache")) / "lol-matchup-checker"
+    path.mkdir(parents=True, exist_ok=True)
+    return path

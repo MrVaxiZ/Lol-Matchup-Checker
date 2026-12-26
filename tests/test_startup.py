@@ -1,19 +1,17 @@
 """Starting fast, opening on the chosen screen, and putting the window back where it was."""
 
-import hashlib
-import io
 import json
+import os
 import queue
 import subprocess
 import sys
-import zipfile
 from pathlib import Path
 
 import pytest
 
 pytest.importorskip("tkinter")
 
-from lol_matchup_checker import browser, cache, gui, window  # noqa: E402
+from lol_matchup_checker import gui, window  # noqa: E402
 
 LEFT, MAIN = (-1920, 0, 0, 1040), (0, 0, 2560, 1400)  # second monitor on the left, main one with a taskbar
 
@@ -26,7 +24,7 @@ def test_window_doesnt_wait_for_heavy_libraries(module):
     code = f"import sys, lol_matchup_checker.{module}; print(' '.join(sys.modules))"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
                          cwd=Path(__file__).parents[1]).stdout.split()
-    assert not {"openpyxl", "PIL", "lxml", "scrapling", "patchright", "curl_cffi", "asyncio"} & set(out)
+    assert not {"openpyxl", "PIL", "curl_cffi", "asyncio", "pystray"} & set(out)
 
 
 def champion_json(*names):
@@ -78,54 +76,34 @@ def test_same_version_changes_nothing_and_offline_works(tmp_path, monkeypatch):
     assert [e[0] for e in events] == ["catalog_error"]
 
 
-# ---------------------------------------------------------------- browser driver (left out of the .exe)
+def test_looking_again_only_finds_whats_new(tmp_path, monkeypatch):
+    version, asked = "16.1.1", []
 
-def fake_wheel(good=True):
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("patchright/__init__.py", "")
-        z.writestr(f"patchright/driver/{browser._node_name()}", "node")
-        if good:
-            z.writestr("patchright/driver/package/cli.js", "cli")
-    return buf.getvalue()
+    def get(url, timeout=0):
+        asked.append(url)
+        if url.endswith("versions.json"):
+            return json.dumps([version]).encode()
+        return champion_json(*(("Ahri", "Newchamp") if version > "16.1.1" else ("Ahri",))) if url.endswith("champion.json") else b"i"
 
-
-@pytest.fixture
-def no_driver(tmp_path, monkeypatch):
-    patchright = pytest.importorskip("patchright")
-    from patchright._impl import _driver, _transport
-    monkeypatch.setattr(patchright, "__file__", str(tmp_path / "exe" / "patchright" / "__init__.py"))
-    for module in (_driver, _transport):  # put back whatever ensure_driver changes
-        monkeypatch.setattr(module, "compute_driver_executable", module.compute_driver_executable)
-    monkeypatch.setattr(cache, "app_data_dir", lambda: tmp_path)
-
-    def serve(wheel, sha=None):
-        info = {"url": "https://files.example/w.whl", "size": len(wheel), "sha256": sha or hashlib.sha256(wheel).hexdigest()}
-        monkeypatch.setattr(browser, "driver_download", lambda: info)
-        monkeypatch.setattr("urllib.request.urlopen", lambda url, timeout=0: io.BytesIO(wheel))
-    return serve
+    catalog, _events = run_catalog(tmp_path, monkeypatch, get)
+    asked.clear()
+    catalog._load()
+    assert len(asked) == 1 and catalog.events.empty()  # days later: nothing new
+    version = "16.2.1"
+    catalog._load()
+    assert [catalog.events.get_nowait()[0] for _ in range(3)] == ["catalog", "icon", "icons_done"]
 
 
-def test_driver_downloaded_once_then_reused(no_driver, tmp_path, monkeypatch):
-    from patchright._impl import _transport
-    (tmp_path / "browser-driver-0.0.1").mkdir()  # left by an older version of the app
-    assert browser.find_driver() is None
-    no_driver(fake_wheel())
-    folder = browser.ensure_driver(lambda m: None)
-    assert _transport.compute_driver_executable() == (str(folder / browser._node_name()), str(folder / "package" / "cli.js"))
-    assert [p.name for p in tmp_path.glob("*driver*")] == [folder.name]
-    monkeypatch.setattr(browser, "driver_download", lambda: pytest.fail("downloaded again"))
-    assert browser.ensure_driver(lambda m: None) == folder
-    monkeypatch.setattr(_transport, "compute_driver_executable", None)  # next start of the app, nothing set up yet
-    assert browser._driver_command() == [str(folder / browser._node_name()), str(folder / "package" / "cli.js")]
-
-
-@pytest.mark.parametrize("wheel,sha,message", [(fake_wheel(), "0" * 64, "checksum"), (fake_wheel(good=False), None, "incomplete")])
-def test_bad_driver_download_is_refused(no_driver, wheel, sha, message):
-    no_driver(wheel, sha)
-    with pytest.raises(RuntimeError, match=message):
-        browser.ensure_driver(lambda m: None)
-    assert browser.find_driver() is None
+def test_leftovers_of_older_versions_are_deleted(tmp_path, monkeypatch):
+    old = tmp_path / "champions_15.9.1.json"
+    for path in (old, tmp_path / "champions_16.1.1.json"):
+        path.write_bytes(champion_json("Ahri"))
+    os.utime(old, (1, 1))
+    (tmp_path / "matchup_cache.json").write_text("{}")
+    (tmp_path / "browser-driver-1.2").mkdir()
+    (tmp_path / "browser-driver-1.2" / "node.exe").write_text("x")
+    run_catalog(tmp_path, monkeypatch, lambda url, timeout=0: b'["16.1.1"]' if "versions" in url else b"i")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["champions_16.1.1.json", "icons"]
 
 
 # ---------------------------------------------------------------- where the window goes

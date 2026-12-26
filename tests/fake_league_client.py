@@ -21,11 +21,19 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
+RANK_PATH = "/lol-ranked/v1/current-ranked-stats"
 URIS = {"phase": "/lol-gameflow/v1/gameflow-phase", "lobby": "/lol-lobby/v2/lobby", "session": "/lol-champ-select/v1/session"}
 EVENT_NAMES = {"phase": "OnJsonApiEvent_lol-gameflow_v1_gameflow-phase", "lobby": "OnJsonApiEvent_lol-lobby_v2_lobby",
                "session": "OnJsonApiEvent_lol-champ-select_v1_session"}
 PASSWORD = "test-password"
+HISTORY_URI = "/lol-match-history/v1/products/lol/current-summoner/matches"
+
+
+def game(game_id: int, champion: int, won: bool, queue: int = 420, seconds: int = 1800) -> dict:
+    return {"gameId": game_id, "queueId": queue, "gameDuration": seconds,
+            "participants": [{"championId": champion, "stats": {"win": won}}]}
 
 
 def _frame(text: str) -> bytes:
@@ -42,6 +50,9 @@ class FakeLeagueClient:
         self.lock = threading.Lock()
         self.certfile, self.websocket = certfile, websocket
         self.requests: list[str] = []
+        self.tier: str | None = None  # e.g. "GOLD"
+        self.region = ""  # e.g. "EUNE"
+        self.history: list[dict] = []  # newest first, see game()
         client = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -56,6 +67,14 @@ class FakeLeagueClient:
                 if self.headers.get("Upgrade", "").lower() == "websocket":
                     return self._websocket() if client.websocket else self._send(404, {})
                 client.requests.append(self.path)
+                if self.path == RANK_PATH and client.tier:
+                    return self._send(200, {"queueMap": {"RANKED_SOLO_5x5": {"queueType": "RANKED_SOLO_5x5", "tier": client.tier}}})
+                if self.path == "/riotclient/region-locale" and client.region:
+                    return self._send(200, {"locale": "en_US", "region": client.region})
+                if self.path.startswith(HISTORY_URI) and client.history:
+                    q = {k: int(v[0]) for k, v in parse_qs(urlsplit(self.path).query).items()}
+                    page = client.history[q["begIndex"]:min(q["endIndex"] + 1, q["begIndex"] + 20)]  # 20 at a time
+                    return self._send(200, {"games": {"gameCount": len(page), "games": page}})
                 kind = next((k for k, uri in URIS.items() if uri == self.path), None)
                 if kind is None or client.state[kind] is None:
                     return self._send(404, {"httpStatus": 404, "message": "not found"})

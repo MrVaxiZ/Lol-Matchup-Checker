@@ -5,11 +5,12 @@ import time
 
 import pytest
 
-from lol_matchup_checker import lcu
+from lol_matchup_checker import lcu, player
 from lol_matchup_checker.data import Lane
 from lol_matchup_checker.live import LiveData, guess_lanes, lobby_lane, parse_session, reliable_wr
+from lol_matchup_checker.ugg_data import RANK_LABELS
 
-from fake_league_client import ALLIES_START, FakeLeagueClient, session
+from fake_league_client import ALLIES_START, FakeLeagueClient, game, session
 from fake_ugg import NAMES, ROLES, make_fetch
 
 ID = {n: i for i, n in NAMES.items()}
@@ -187,3 +188,124 @@ def test_ban_suggestions(data):
     assert worst_champ in pool and worst_wr < 50
     assert parse_session(session(allies=ALLIES_START, my_ban=157)).my_ban == "done"
     assert parse_session(session(allies=ALLIES_START)).my_ban == ""
+
+
+# ---------------------------------------------------------------- before your opponent is known
+
+def ready(data, pool):
+    for n in pool:
+        data.file(n).result()
+    data.tier_list().result()
+
+
+def test_safest_pick(data):
+    pool = ["Jarvan IV", "Elise", "Sylas"]
+    ready(data, pool)
+    draft = parse_session(session(allies=[("top", 86, True), ("jungle", 0, False)], enemies=(145, 0), bans=(517,)))
+    ans = data.answer(Lane.JG, pool, None, draft=draft)
+    assert [r.unavailable for r in ans.safest] == ["", "", "banned"]  # what you can't pick is last
+    assert ans.safest[0].win_rate >= ans.safest[1].win_rate
+    assert 40 < ans.safest[0].win_rate < 60
+    # worked out by hand for one champion
+    row = next(r for r in ans.safest if r.champion == "Elise")
+    f, lane = data.files["Elise"], data.ranking[Lane.JG]
+    parts = [(lane[ID[o]][1], reliable_wr(100 * (g - w) / g, g)) for o, (w, g) in f.rows[Lane.JG].items()
+             if ID[o] in lane and o not in ("Sylas", "Garen", "Kai'Sa")]
+    assert row.win_rate == pytest.approx(sum(w * wr for w, wr in parts) / sum(w for w, _ in parts), abs=0.01)
+    name, wr = row.worst
+    assert wr < row.win_rate and name != "Sylas"
+    # the exact answer replaces it once the opponent is known; nothing outside champ select
+    assert not data.answer(Lane.JG, pool, "Darius", draft=draft).safest
+    assert not data.answer(Lane.JG, pool, None).safest
+
+
+def test_safest_pick_changes_with_the_bans(data):
+    ready(data, ["Elise"])
+    before = data.safest_picks(Lane.JG, ["Elise"])[0]
+    banned = parse_session(session(allies=ALLIES_START, bans=(ID[before.worst[0]],)))
+    after = data.safest_picks(Lane.JG, ["Elise"], banned)[0]
+    assert after.worst[0] != before.worst[0] and after.win_rate > before.win_rate
+
+
+def test_old_patches_are_deleted(data):
+    for name in ("m_16_20_17_122.json", "ranking_16_20_17.json"):
+        (data.dir / name).write_text("{}")
+    ready(data, ["Elise"])
+    names = {p.name for p in data.dir.iterdir()}
+    assert not any("16_20" in n for n in names) and any(n.startswith("m_16_23") for n in names)
+
+
+# ---------------------------------------------------------------- your rank and results
+
+def test_rank_from_client():
+    solo = {"queueMap": {"RANKED_SOLO_5x5": {"tier": "GOLD"}, "RANKED_FLEX_SR": {"tier": "IRON"}}}
+    assert RANK_LABELS[player.rank_from_stats(solo)] == "Gold"
+    solo["queueMap"]["RANKED_SOLO_5x5"]["tier"] = "NONE"
+    assert RANK_LABELS[player.rank_from_stats(solo)] == "Iron"
+    assert player.rank_from_stats({"queues": [{"queueType": "RANKED_SOLO_5x5", "tier": "MASTER"}]}) == "14"
+    for odd in (None, [], {}, {"queueMap": None}, {"queueMap": {"RANKED_SOLO_5x5": None}}):
+        assert player.rank_from_stats(odd) is None
+    assert set(player.TIER_TO_RANK.values()) <= set(RANK_LABELS)
+
+
+def test_your_results():
+    games = [game(1, 60, True), game(2, 60, False), game(3, 60, True, queue=400), game(4, 60, True, queue=450),  # ARAM
+             game(5, 60, False, seconds=200),  # remake
+             game(6, 64, False), {"gameId": 7}, {"queueId": 420, "gameDuration": 1800, "participants": [{}]}]
+    assert player.record_by_champion(games) == {60: (2, 1), 64: (0, 1)}
+    assert player.games_from_history({"games": {"games": games}}) == games
+    assert player.games_from_history({"message": "nope"}) == player.games_from_history(None) == []
+
+
+def test_watcher_reads_rank_and_results_again_after_a_game(tmp_path, monkeypatch):
+    client = FakeLeagueClient().start()
+    client.tier = "SILVER"
+    client.history = [game(i, 60, i % 3 > 0) for i in range(45)]
+    got = []
+    watcher = lcu.Watcher(lambda kind, data, at: got.append((kind, data)), finder=lcu.Finder(str(client.write_lockfile(tmp_path))))
+    real = watcher._load_player
+    monkeypatch.setattr(watcher, "_load_player", lambda wait_s=0: real(0))
+    watcher.start()
+
+    def wait_for(n):
+        deadline = time.time() + 5
+        while len(found := [d for k, d in got if k == "player"]) < n and time.time() < deadline:
+            time.sleep(0.01)
+        return found[n - 1]
+    try:
+        assert wait_for(1) == ("6", {60: (30, 15)})  # all three pages
+        while not client.subscribed("phase"):
+            time.sleep(0.01)
+        client.history.insert(0, game(99, 64, True))
+        client.set("phase", "InProgress")
+        client.set("phase", "EndOfGame")
+        assert wait_for(2)[1] == {60: (30, 15), 64: (1, 0)}
+    finally:
+        watcher.stop()
+        client.stop()
+
+
+# ---------------------------------------------------------------- team hints
+
+def champ(name, tags, attack, magic):
+    return {"name": name, "tags": tags.split(), "attack": attack, "magic": magic}
+
+
+GAREN, ZED, JINX = champ("Garen", "Fighter Tank", 7, 1), champ("Zed", "Assassin", 9, 1), champ("Jinx", "Marksman", 9, 4)
+AHRI, LULU = champ("Ahri", "Mage Assassin", 3, 8), champ("Lulu", "Support Mage", 4, 7)
+ELISE, SEJUANI = champ("Elise", "Assassin Fighter", 6, 7), champ("Sejuani", "Tank", 5, 6)
+
+
+def test_team_gaps():
+    pool = [ELISE, SEJUANI]
+    no_magic = "hardly any magic damage"
+    assert player.team_gaps([ZED, JINX], pool) == []  # too early to tell
+    assert player.team_gaps([GAREN, ZED, JINX], pool) == [(no_magic, ["Elise", "Sejuani"])]
+    assert player.team_gaps([AHRI, ZED, LULU], pool) == [("no tank", ["Sejuani"])]
+    assert player.team_gaps([GAREN, AHRI, JINX, LULU], pool) == []
+    assert player.team_gaps([ZED, JINX, LULU], []) == [(no_magic, []), ("no tank", [])]
+    assert player.team_gaps([champ("Amumu", "Tank Mage", 2, 8), ZED, JINX], pool) == []
+    assert player.team_gaps([champ("Newone", "Fighter Tank", 0, 0), ZED, JINX], pool) == []  # not rated yet
+    assert [player.damage(champ(n, t, a, m)) for n, t, a, m in (
+        ("Teemo", "Marksman Assassin", 5, 7), ("Ezreal", "Marksman Mage", 7, 6), ("Gwen", "Fighter", 7, 5))] == [
+        "magic", "physical", "magic"]

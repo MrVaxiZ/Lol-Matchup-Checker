@@ -6,8 +6,8 @@ import pytest
 
 pytest.importorskip("tkinter")
 
-from lol_matchup_checker import gui, scraper  # noqa: E402
-from test_counters import FakeScraper  # noqa: E402
+from lol_matchup_checker import gui, ugg_data  # noqa: E402
+from test_ugg_data import NAMES, fake_fetch  # noqa: E402
 
 
 def drain(events: queue.Queue, timeout: float = 10.0):
@@ -30,25 +30,39 @@ def test_queue_writer_splits_lines():
 
 
 def test_job_runs_counters_and_returns_results(tmp_path, monkeypatch):
-    monkeypatch.setattr(scraper, "UggScraper", FakeScraper)
+    monkeypatch.setattr(ugg_data, "_get_json", fake_fetch())
     events = queue.Queue()
-    gui.Job("counters", ["Kha'Zix", "--scrape", "--out", str(tmp_path / "c.xlsx")], events).start()
+    gui.Job("counters", ["Darius", "--out", str(tmp_path / "c.xlsx")], events, NAMES).start()
     items = drain(events)
     kind, code, collect, stopped = items[-1]
     assert (code, stopped) == (0, False)
-    assert collect["results"][0].target == "Kha'Zix"
+    assert collect["results"][0].target == "Darius"
     assert collect["excel"].exists()
     logs = [i[1] for i in items if i[0] == "log"]
-    assert any(line.startswith("=== Best counters vs Kha'Zix") for line in logs)
+    assert any(line.startswith("=== Best counters vs Darius") for line in logs)
 
 
 def test_job_bad_patch_reports_error(monkeypatch):
-    monkeypatch.setattr(scraper, "UggScraper", FakeScraper)
+    monkeypatch.setattr(ugg_data, "_get_json", fake_fetch())
     events = queue.Queue()
     gui.Job("counters", ["Elise", "--patch", "nope"], events).start()
     items = drain(events)
     assert items[-1][1] == 1
     assert any("invalid options" in i[1] for i in items if i[0] == "log")
+
+
+def test_job_stops_at_once(monkeypatch):
+    import time
+
+    monkeypatch.setattr(ugg_data, "_get_json", lambda url: time.sleep(3))
+    events = queue.Queue()
+    job = gui.Job("counters", ["Darius", "--no-excel"], events, NAMES)
+    job.start()
+    time.sleep(0.2)
+    job.stop()
+    t0 = time.monotonic()
+    assert drain(events)[-1] == ("done", 130, {}, True)
+    assert time.monotonic() - t0 < 1
 
 
 def test_settings_remember_and_forget(tmp_path):
@@ -76,43 +90,6 @@ def test_fmt_duration():
     assert gui.fmt_duration(-3) == "0s"
 
 
-class Clock:
-    def __init__(self):
-        self.t = 0.0
-
-    def __call__(self):
-        return self.t
-
-
-def test_eta_tracker_single_phase():
-    clock = Clock()
-    eta = gui.EtaTracker(1, clock)
-    clock.t = 30  # tier list loading
-    eta.new_phase()
-    clock.t = 32
-    eta.progress(1, 50)
-    assert eta.remaining() is None  # too early to guess
-    clock.t = 40
-    eta.progress(5, 50)  # 2 s per page -> 45 pages left -> 90 s
-    assert eta.remaining() == 90
-    clock.t = 50
-    assert eta.remaining() == 80  # counts down between updates
-    assert eta.elapsed() == 50
-
-
-def test_eta_tracker_counts_later_phases():
-    clock = Clock()
-    eta = gui.EtaTracker(2, clock)
-    eta.new_phase()
-    clock.t = 10
-    eta.progress(10, 40)  # 1 s/page: 30 s left now + 40 s for the second champion
-    assert eta.remaining() == 70
-    eta.new_phase()
-    clock.t = 30
-    eta.progress(20, 40)
-    assert eta.remaining() == 20  # last phase: nothing extra
-
-
 def test_chimes_are_valid_quiet_wavs():
     import io
     import struct
@@ -126,3 +103,50 @@ def test_chimes_are_valid_quiet_wavs():
             frames = w.readframes(w.getnframes())
         peak = max(abs(v) for v in struct.unpack(f"<{len(frames) // 2}h", frames))
         assert 0.25 * 32767 < peak < 0.4 * 32767  # audible but nowhere near full volume
+
+
+def test_chosen_players_are_remembered(tmp_path):
+    """The whole way: chosen for a champion, saved, and there again after a restart."""
+    import tkinter as tk
+    from types import SimpleNamespace
+
+    from lol_matchup_checker.live_gui import LiveState
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    root.withdraw()
+
+    def start():
+        app = SimpleNamespace(root=root, settings=gui.Settings(tmp_path / "settings.json"), champions=[],
+                              lane_by_mode={}, sel_by_mode={"matchups": []})
+        state = LiveState(app)
+        state.watcher.stop()
+        state.name = {122: "Darius", 60: "Elise", 222: "Jinx"}.get
+        return state
+    try:
+        s = start()
+        s.set_like(122, "mid:raidergo", "RaiderGO")
+        s.set_like(60, "riot:EUW1:Some One#EUW", "Some One")
+        s.set_like(222, "pro:Adam", "Adam")
+        s.set_like(222, "", "")  # back to all pros
+        s.app.settings.save(False)  # "remember my picks" is off: that's about the other screen
+        s = start()
+        assert s.like_for(122) == ("mid:raidergo", "RaiderGO") and s.like_for(60) == ("riot:EUW1:Some One#EUW", "Some One")
+        assert s.like_for(222) == ("", "") and s.typed == [["riot:EUW1:Some One#EUW", "Some One"]]
+    finally:
+        root.destroy()
+
+
+def test_settings_survive_a_crash_while_saving(tmp_path, monkeypatch):
+    path = tmp_path / "settings.json"
+    gui.Settings(path).put("live", {"like": {"Darius": ["mid:raidergo", "RaiderGO"]}})
+    write = type(path).write_text
+
+    def power_cut(self, text, **kw):
+        write(self, text[:20], **kw)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(type(path), "write_text", power_cut)
+    with pytest.raises(KeyboardInterrupt):
+        gui.Settings(path).put("my_rank", "5")
+    assert gui.Settings(path).data["live"]["like"]["Darius"][1] == "RaiderGO"

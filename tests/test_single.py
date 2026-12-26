@@ -27,6 +27,9 @@ def steps(monkeypatch):
             return lambda: values.pop(0) if len(values) > 1 else values[0]
         monkeypatch.setattr(single, "_take", answers(take))
         monkeypatch.setattr(single, "_show_other", answers(show))
+        monkeypatch.setattr(single, "_ask_to_show", lambda: asked.append(1))
+        return asked
+    asked = []
     return make
 
 
@@ -38,8 +41,14 @@ def test_first_copy_runs_second_closes(steps):
 
 
 def test_waits_for_the_first_copys_window(steps):
-    steps([False], [False, False, True])  # both started at almost the same time
+    asked = steps([False], [False, False, True])  # both started at almost the same time, or it's in the tray
     assert not single.claim()
+    assert asked == [1]
+
+
+def test_started_by_windows_while_already_open(steps):
+    asked = steps([False], [True])
+    assert not single.claim(quiet=True) and not asked
 
 
 def test_reopened_while_the_old_one_is_closing(steps):
@@ -68,7 +77,7 @@ def test_update_lets_go_before_the_new_version_starts(monkeypatch, starts):
     monkeypatch.setattr(single, "release", lambda: log.append("release"))
     monkeypatch.setattr(single, "claim", lambda wait_s: log.append("claim"))
     u = types.SimpleNamespace(new="new", exe="exe", release=types.SimpleNamespace(version="9"), _error=lambda m: log.append("error"),
-                              app=types.SimpleNamespace(save_everything=lambda: log.append("save"), _on_close=lambda: log.append("close")))
+                              app=types.SimpleNamespace(save_everything=lambda: log.append("save"), quit=lambda: log.append("close")))
     update_gui.Updates._finish(u)
     assert log == ["install", "save", "release", "start"] + (["close"] if starts else ["claim", "error"])
 
@@ -93,3 +102,17 @@ def test_two_real_programs():
     first.stdout.readline()  # its window is closed now, but the program still runs for 3 s
     assert run("10").communicate(timeout=20)[0].split()[0] == "running"
     first.communicate(timeout=20)
+
+
+@windows
+def test_second_copy_brings_the_first_out_of_the_tray():
+    code = ("import sys, tkinter as tk\nfrom lol_matchup_checker import single\n"
+            "if not single.claim(): print('closed'); sys.exit()\n"
+            "r = tk.Tk(); r.title(single.TITLE); r.withdraw(); single.listen(lambda: r.after(0, r.deiconify))\n"
+            "print('hidden', flush=True)\n"
+            "r.after(5000, lambda: (print(r.state()), r.destroy())); r.mainloop()")
+    run = lambda: subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, cwd=Path(__file__).parents[1])  # noqa: E731
+    first = run()
+    assert first.stdout.readline().strip() == "hidden"
+    assert run().communicate(timeout=20)[0].split() == ["closed"]
+    assert first.communicate(timeout=20)[0].split() == ["normal"]

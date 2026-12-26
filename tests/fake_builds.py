@@ -1,0 +1,277 @@
+"""Offline stand-ins for ProBuilds.net, u.gg's build files and Riot's in-game data (tests and demos).
+
+The page has what a real ProBuilds page has, in the same order (time, server, player, both champions,
+score, keystone, items with their stats), but the players and games are made up."""
+
+from __future__ import annotations
+
+import json
+import random
+import ssl
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from lol_matchup_checker.ugg_data import NotFound
+
+FIXTURES = Path(__file__).parent / "fixtures"
+ITEMS_RAW = json.loads((FIXTURES / "items.json").read_text(encoding="utf-8"))
+RUNES_RAW = json.loads((FIXTURES / "runes.json").read_text(encoding="utf-8"))
+RUNE = {r["name"]: r["id"] for t in RUNES_RAW for slot in t["slots"] for r in slot["runes"]}
+CHAMPIONS_RAW = json.loads((FIXTURES / "champions.json").read_text(encoding="utf-8"))
+CHAMPIONS = [{"id": c["id"], "name": c["name"], "key": int(c["key"]), "tags": c["tags"], "attack": c["info"]["attack"],
+              "magic": c["info"]["magic"]} for c in CHAMPIONS_RAW["data"].values()]
+CHAMP = {c["name"]: c for c in CHAMPIONS}
+ITEM = {v["name"]: int(k) for k, v in ITEMS_RAW["data"].items()}
+
+# champion -> (opponents, [(item, share of games)])
+PRO = {
+    "Darius": (["Aatrox", "Vladimir", "Yorick", "Ornn"], [
+        ("Stridebreaker", .62), ("Sterak's Gage", .55), ("Dead Man's Plate", .4), ("Force of Nature", .24),
+        ("Plated Steelcaps", .35), ("Mercury's Treads", .3), ("Swiftmarch", .2), ("Spear of Shojin", .2),
+        ("Trinity Force", .2), ("Spirit Visage", .15), ("Randuin's Omen", .12), ("Thornmail", .1), ("Jak'Sho, The Protean", .15),
+        ("Youmuu's Ghostblade", .12), ("Chempunk Chainsword", .08), ("Black Cleaver", .15), ("Phage", .2)]),
+    "Jinx": (["Kai'Sa", "Caitlyn", "Ezreal"], [
+        ("Yun Tal Wildarrows", .8), ("Infinity Edge", .85), ("Berserker's Greaves", .5), ("Gunmetal Greaves", .4),
+        ("Runaan's Hurricane", .5), ("Lord Dominik's Regards", .35), ("Mortal Reminder", .25), ("Bloodthirster", .2),
+        ("Guardian Angel", .1), ("Phantom Dancer", .3), ("Mercurial Scimitar", .08), ("Immortal Shieldbow", .1)]),
+    "Ahri": (["Zed", "Syndra", "Orianna"], [
+        ("Luden's Echo", .5), ("Malignance", .4), ("Shadowflame", .6), ("Zhonya's Hourglass", .55), ("Sorcerer's Shoes", .6),
+        ("Spellslinger's Shoes", .3), ("Rabadon's Deathcap", .4), ("Banshee's Veil", .3), ("Void Staff", .3), ("Cryptbloom", .15),
+        ("Morellonomicon", .1), ("Mercury's Treads", .08), ("Lich Bane", .3)]),
+}
+CORE = {"Darius": (["Doran's Shield", "Health Potion"], ["Stridebreaker", "Plated Steelcaps", "Sterak's Gage", "Dead Man's Plate"]),
+        "Jinx": (["Doran's Blade", "Health Potion"], ["Yun Tal Wildarrows", "Berserker's Greaves", "Infinity Edge", "Runaan's Hurricane"]),
+        "Ahri": (["Doran's Ring", "Health Potion"], ["Malignance", "Sorcerer's Shoes", "Shadowflame", "Zhonya's Hourglass"])}
+
+
+# Darius is played in two quite different ways: (keystone, share of games, player or None, items)
+STYLES = {"Darius": [
+    ("Stormraider's Surge", .6, None, [
+        ("Youmuu's Ghostblade", .9), ("Dead Man's Plate", .8), ("Death's Dance", .5), ("Swiftmarch", .6), ("Mercury's Treads", .3),
+        ("Force of Nature", .35), ("Spirit Visage", .25), ("Randuin's Omen", .25), ("Sterak's Gage", .3), ("Jak'Sho, The Protean", .2)]),
+    ("Conqueror", .25, None, PRO["Darius"][1]),
+    ("Conqueror", .15, "Adam", [("Trinity Force", 1), ("Sterak's Gage", .9), ("Plated Steelcaps", .8), ("Thornmail", .5)])]}
+
+
+def probuilds_page(name: str, games: int = 45, styles: bool = False) -> str:
+    foes, shares = PRO[name]
+    rnd = random.Random(name)
+    rows = []
+    keystone, player = "Conqueror", None
+    for n in range(games):
+        if styles:
+            keystone, _share, player, shares = rnd.choices(STYLES[name], [x[1] for x in STYLES[name]])[0]
+        items = [i for i, p in shares if rnd.random() < p][:7]
+        if "Luden's Echo" in items and "Malignance" in items:  # pros buy one or the other
+            items.remove(rnd.choice(["Luden's Echo", "Malignance"]))
+        ago = f"{n + 1}h ago" if n < 20 else f"{n // 10}d ago"
+        cells = "".join(
+            f'<li><img src="https://ddragon.example/cdn/16.24.1/img/item/{ITEM[i]}.png" alt="{ITEM[i]}"><div class="tip"><b>'
+            f'{i.replace("&", "&amp;")}</b><p>{ITEMS_RAW["data"][str(ITEM[i])]["description"]}</p></div></li>' for i in items)
+        foe = CHAMP[rnd.choice(foes)]["key"]
+        rows.append(
+            f'<a href="/guide/show/KR/{n}"><div>{ago}</div><div>{rnd.randint(18, 40)}:12</div><div>KR</div><div>{player or f"Player {n}"}</div>'
+            f'<img alt="{CHAMP[name]["key"]} League of Legends Champion"><span>vs</span>'
+            f'<img alt="{foe} League of Legends Champion"><div>5 / 2 / 9</div><div>{keystone}</div><p>Gain stacks.</p><ul>{cells}</ul></a>')
+    return ("<html><head><title>ProBuilds</title><script>var x = '1h ago';</script></head><body><h2>Common Items</h2>"
+            '<img alt="item"><img alt="item">' + "".join(rows) + "</body></html>")
+
+
+def overview(name: str, role: str = "4", games: int = 20000) -> dict:
+    """u.gg's build file for one champion."""
+    start, core = CORE[name]
+    shares = PRO[name][1]
+    late = [[[ITEM[i], round(games * p * .1 * .51), round(games * p * .1)] for i, p in shares if i not in core] for _slot in range(3)]
+    entry = [[8200, 4100, 8000, 8200, [8010, 9111, 9104, 8299, 8275, 8234]], [games, games // 2, [4, 12]],
+             [games, games // 2, [ITEM[i] for i in start]], [round(games * .2), round(games * .1), [ITEM[i] for i in core]],
+             [games, games // 2, list("QWE"), "QWE"], late, [games // 2, games], False, [games, games // 2, ["5008", "5008", "5001"]]]
+    return {"12": {rank: {role: [entry, "2026-12-26"]} for rank in ("17", "5", "8")}}
+
+
+ROLE_KEY = {"Darius": "4", "Jinx": "3", "Ahri": "5"}
+
+
+def page(url: str) -> bytes:
+    """Like ugg_data._get_bytes, for ProBuilds pages and item pictures."""
+    if "/champions/details/" in url:
+        name = next(c["name"] for c in CHAMPIONS if c["id"] == url.rsplit("/", 1)[1])
+        return probuilds_page(name, styles=name in STYLES).encode()
+    if url.startswith("https://mid.gg/"):
+        path = url[len("https://mid.gg"):]
+        if path == "/streamers":
+            return "".join(f'<a href="/streamer/{slug}"><img alt=""><b>{name}</b><span>Twitch</span><span>{n} VODs</span></a>'
+                           for slug, name, n in [*MID_PLAYERS, ("agurin", "agurin", 611), ("loltyler1", "loltyler1", 7248)]).encode()
+        if path in ("/streamer/raidergo", "/streamer/agurin"):
+            return (b'<a href="https://www.twitch.tv/x">Twitch</a><a href="/lol/profile/euw/RaiderGO-TWTV1">EUW profile</a>' if "raidergo" in path
+                    else b'<a href="https://mid.gg/lol/profile/euw/EMPEROR%20AGURIN-ROYAL">EUW profile</a>')
+        if path in MID_PAGES:
+            return mid_page(path).encode()
+        raise NotFound(url)
+    raise OSError(f"not here: {url}")
+
+
+# MID.GG: address -> [(lane heading, line with the number of games, runes, trees, core items)]
+SURGE = ["Stormraider's Surge", "Nimbus Cloak", "Celerity", "Gathering Storm", "Triumph", "Legend: Alacrity"]
+MID_PAGES = {
+    "/champion/Darius": [("Top", "52,161 ranked games, 49% win rate", SURGE, "Sorcery / Precision",
+                          ["Youmuu's Ghostblade", "Dead Man's Plate", "Death's Dance"]),
+                         ("Jungle", "9,482 ranked games, 51% win rate", SURGE, "Sorcery / Precision",
+                          ["Youmuu's Ghostblade", "Dead Man's Plate", "Death's Dance"])],
+    "/streamer/raidergo/Darius": [
+        ("Most played setup", "195 of 229 games · 58% win rate", SURGE, "Sorcery / Precision",
+         ["Youmuu's Ghostblade", "Dead Man's Plate", "Death's Dance"]),
+        ("Alternative setup", "26 of 229 games · 65% win rate",
+         ["Conqueror", "Triumph", "Legend: Alacrity", "Last Stand", "Nimbus Cloak", "Celerity"], "Precision / Sorcery",
+         ["Stridebreaker", "Death's Dance"])],
+    "/streamer/agurin/Elise": [
+        ("Most played setup", "149 of 229 games · 60% win rate",
+         ["Stormraider's Surge", "Nimbus Cloak", "Transcendence", "Waterwalking", "Legend: Alacrity", "Cut Down"], "Sorcery / Precision",
+         ["Lich Bane", "Shadowflame", "Rabadon's Deathcap"]),
+        ("Alternative setup", "28 of 229 games · 46% win rate",
+         ["Stormraider's Surge", "Nimbus Cloak", "Transcendence", "Waterwalking", "Legend: Haste", "Cut Down"], "Sorcery / Precision",
+         ["Lich Bane", "Stormsurge", "Shadowflame"])],
+}
+MID_PLAYERS = [("euwxyz", "EUWXYZ", 396), ("raidergo", "RaiderGO", 222)]
+
+
+def mid_page(path: str) -> str:
+    def named(names):
+        return "".join(f'<div><img src="https://cdn.example/x.webp" alt="{n}"><span>{n}</span></div>' for n in names)
+    out = [f"<h3>{head}</h3><p>{line}</p><p>Runes</p>{named(runes)}<p>{trees}</p><p>Core items</p>{named(items)}"
+           for head, line, runes, trees, items in MID_PAGES[path]]
+    champ = path.rsplit("/", 1)[1]
+    links = "".join(f'<a href="/streamer/{slug}/{champ}"><img alt="{name}"><b>{name}</b><span>{n} {champ} VODs</span></a>'
+                    for slug, name, n in MID_PLAYERS) if path.startswith("/champion/") else ""
+    return ("<html><head><title>MID.GG</title></head><body><nav><a href='/streamers'>Streamers</a></nav>" + "".join(out) + links
+            + '<a href="/streamer/broxah"><b>Broxah</b><span>4 VODs</span></a>'
+            + f'<div>Victory vs Fiora <a href="/streamer/raidergo/vod/296">Watch game</a></div><a href="/champion/{champ}/vs/Garen">Garen</a></body></html>')
+
+
+class FakeDeepLol:
+    """DeepLoL's data service. accounts: (server, Riot ID) -> (tag or None, [(champion, keystone page, items bought)] newest first)."""
+
+    def __init__(self, now: float = 1_798_000_000.0):
+        self.now, self.accounts, self.requests, self.down = now, {}, [], False
+        surge = [RUNE[r] for r in SURGE]
+        conqueror = [RUNE[r] for r in ("Conqueror", "Triumph", "Legend: Alacrity", "Last Stand", "Nimbus Cloak", "Celerity")]
+        lethality = ["Doran's Blade", "Boots", "Youmuu's Ghostblade", "Boots of Swiftness", "Death's Dance", "Dead Man's Plate"]
+        bruiser = ["Doran's Shield", "Boots", "Stridebreaker", "Plated Steelcaps", "Sterak's Gage"]
+        self.add("KR", "RaiderGO#R1GO", None, [("Darius", surge, lethality)] * 9 + [("Kayle", surge, lethality)] * 3 + [("Darius", conqueror, bruiser)] * 3)
+        self.add("EUW1", "EMPEROR AGURIN#ROYAL", ("Agurin", "Streamer", "NNO"), [("Elise", surge, lethality)] * 4)
+        self.add("KR", "JUGKING#kr", ("Canyon", "Pro", "GEN"), [("Darius", conqueror, bruiser)] * 6)
+
+    def add(self, server, riot_id, tag, games) -> None:
+        self.accounts[server, riot_id] = (tag, games)
+
+    def __call__(self, url: str):
+        self.requests.append(url)
+        if self.down:
+            raise OSError("503")
+        q = {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}
+        what = urlsplit(url).path
+        if what == "/summoner/summoner":
+            tag, _games = self.accounts.get((q["platform_id"], f"{q['riot_id_name']}#{q['riot_id_tag_line']}"), (None, None))
+            if _games is None:
+                return {"summoner_basic_info_dict": {}}
+            name, status, team = tag or ("", "", "")
+            return {"summoner_basic_info_dict": {
+                "puu_id": f"puu-{q['riot_id_name']}", "level": 100, "riot_id_name": q["riot_id_name"], "riot_id_tag_line": q["riot_id_tag_line"],
+                "pro_streamer_info_dict": {"name": name, "status": status, "pro_team_al": team, "twitch": "-", "pro_streamer_info_list": []}}}
+        if what == "/match/matches":
+            (_server, riot_id), (_tag, games) = next(x for x in self.accounts.items() if q["puu_id"] == "puu-" + x[0][1].split("#")[0])
+            ids = list(range(len(games)))  # like the real one, it doesn't filter by champion
+            ids = ids[int(q["offset"]):int(q["offset"]) + int(q["count"])]
+            return {"match_id_list": [{"match_id": f"{riot_id}_{len(games) - n}", "match_creation_time": int(self.now - 3600 * n)} for n in ids],
+                    "match_json_list": []}
+        riot_id, number = q["match_id"].rsplit("_", 1)
+        (server, _), (tag, games) = next(x for x in self.accounts.items() if x[0][1] == riot_id)
+        n = len(games) - int(number)
+        champion, page_, bought = games[n]
+
+        def player(side, position, champ, who, account_name, tag_line, items=(), runes=page_):
+            ids = [ITEM[i] for i in items]
+            return {"puu_id": f"puu-{account_name}", "pro_streamer_status": who[1].lower() if who else "", "pro_streamer_name": who[0] if who else "",
+                    "pro_team_al": who[2] if who else "", "champion_id": CHAMP[champ]["key"], "side": side, "position": position,
+                    "rune_detail_dict": {**{f"perk_{k}": r for k, r in enumerate(runes)}, "stat_perk_0": 5005, "stat_perk_1": 5008, "stat_perk_2": 5001},
+                    "item_seq_list": [{"minute": 3 * k, "item_id": i, "type": "ITEM_PURCHASED"} for k, i in enumerate(ids)],
+                    "final_item_dict": {**{f"item_{k}": i for k, i in enumerate(reversed(ids[2:]))}, "item_5": 0, "item_6": 3340, "mythic": 0, "quest_item": 1220},
+                    "is_win": n % 3 > 0, "riot_id_name": account_name, "riot_id_tag_line": tag_line}
+        name, tag_line = riot_id.split("#")
+        return {"match_basic_dict": {"match_id": q["match_id"], "queue_id": 420, "map_id": 11, "is_remake": False, "game_duration": 1800,
+                                     "creation_timestamp": self.now - 3600 * n, "game_version": "16.24"},
+                "participants_list": [player("BLUE", "Jungle", "Lee Sin", ("Oner", "Pro", "T1"), "oner acc", "KR1"),
+                                      player("BLUE", "Top", champion, tag, name, tag_line, bought),
+                                      player("RED", "Jungle", "Vi", None, "someone", "123"),
+                                      player("RED", "Top", "Aatrox", ("Morttheus", "Pro", "-"), "mort", "KR2", ["Trinity Force"])]}
+
+
+def with_builds(fetch, deeplol=None):
+    """fake_ugg's fetch, plus the item list and build files."""
+    names = {c["key"]: c["name"] for c in CHAMPIONS}
+
+    deeplol = deeplol or FakeDeepLol()
+
+    def both(url: str):
+        if url.startswith("https://b2c-api-cdn.deeplol.gg/"):
+            return deeplol(url)
+        if url.endswith("/item.json"):
+            return ITEMS_RAW
+        if url.endswith("/runesReforged.json"):
+            return RUNES_RAW
+        if "/overview/" in url:
+            name = names[int(url.split("/")[-2])]
+            return overview(name, ROLE_KEY[name])
+        return fetch(url)
+    return both
+
+
+# ------------------------------------------------------------------ Riot's in-game data
+
+def game_data(me: str, allies: list[tuple], enemies: list[tuple], gold: float = 500, seconds: float = 60, map_number: int = 11,
+              keystone: str = "Conqueror") -> dict:
+    """allies (you included) and enemies: (champion, position, [item names]), maybe with (level, minions, kills, deaths)."""
+    def player(team, n, name, position, items, stats=None):
+        level, minions, kills, deaths = stats or (1 + int(seconds // 90), 0, 0, 0)
+        return {"championName": f"translated {name}", "rawChampionName": f"game_character_displayname_{CHAMP[name]['id']}",
+                "riotId": f"{team}{n}#EUW", "summonerName": f"{team}{n}#EUW", "team": team, "position": position, "level": level,
+                "isBot": False, "isDead": False, "scores": {"kills": kills, "deaths": deaths, "assists": 0, "creepScore": minions},
+                "runes": {"keystone": {"displayName": keystone, "id": RUNE[keystone]}},
+                "items": [{"itemID": ITEM[i], "displayName": i, "slot": k, "count": 1, "price": 1} for k, i in enumerate(items)]}
+    players = [player("ORDER", n, *p) for n, p in enumerate(allies)] + [player("CHAOS", n, *p) for n, p in enumerate(enemies)]
+    mine = next(p for p in players if p["rawChampionName"].endswith("_" + CHAMP[me]["id"]))
+    return {"activePlayer": {"riotId": mine["riotId"], "summonerName": mine["summonerName"], "currentGold": gold, "level": mine["level"]},
+            "allPlayers": players, "events": {"Events": []},
+            "gameData": {"gameMode": "CLASSIC", "gameTime": seconds, "mapNumber": map_number, "mapName": f"Map{map_number}"}}
+
+
+class FakeGame:
+    """The game's own local server: nothing there until `data` is set, like while the game loads."""
+
+    def __init__(self, certfile: str | None = None):
+        self.data = None
+        game = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                ok = game.data is not None and self.path == "/liveclientdata/allgamedata"
+                body = json.dumps(game.data if ok else {"httpStatus": 404}).encode()
+                self.send_response(200 if ok else 404)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        if certfile:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(certfile)
+            self.server.socket = ctx.wrap_socket(self.server.socket, server_side=True)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()

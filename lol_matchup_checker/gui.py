@@ -3,9 +3,9 @@
     python -m lol_matchup_checker.gui        (or double-click gui.cmd)
 
 Home screen: pick "Find counters" or "Matchup sheet". Then pick a lane and click champion
-icons (Riot's Data Dragon icons, cached on disk), press START, watch the log in the built-in
-terminal, and get the results as a colour-coded table. The scraping is the exact same code as
-the command line tools; it runs in a background thread so the window stays responsive.
+icons (Riot's Data Dragon icons, cached on disk), press START and get the results as a colour-coded
+table. The work is done by the same code as the command line tools, in a background thread so the
+window stays responsive. The live champ select screen is in live_gui.py.
 """
 
 from __future__ import annotations
@@ -28,12 +28,13 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
 
-from .data import champion_slug
+from .data import CHAMP_ALIASES, app_data_dir, champion_slug, normalize_patch
 from . import single
 from .models import RATING_STYLES
+from .ugg_data import EMERALD_PLUS, RANK_LABELS, RANK_URLS, RANKS
 from .window import WindowMemory
 
-# Not imported here on purpose: asyncio, urllib, Pillow, the Excel library, the scraper. They're only
+# Not imported here on purpose: urllib, curl_cffi, Pillow, the Excel library, the tray. They're only
 # loaded when needed, so the window shows up sooner (tests/test_startup.py keeps it that way).
 
 # ------------------------------------------------------------------ look & feel
@@ -62,7 +63,6 @@ SUPPORT_URL = "https://buymeacoffee.com/vaxiz"
 
 
 def _cache_dir() -> Path:
-    from .cache import app_data_dir
     return app_data_dir()
 
 
@@ -76,6 +76,8 @@ def _get(url: str, timeout: float = 15.0) -> bytes:
 
 class Settings:
     """Small JSON file with the user's remembered picks and options."""
+
+    ALWAYS_KEPT = ("live", "start_screen", "window", "skip_version", "rank", "my_rank", "tray", "tray_told")
 
     def __init__(self, path: Path | None = None):
         self.path = path or (_cache_dir() / "settings.json")
@@ -91,7 +93,7 @@ class Settings:
         return bool(self.data.get("remember", False))
 
     def save(self, remember: bool, picks: dict | None = None, options: dict | None = None) -> None:
-        kept = {key: self.data[key] for key in ("live", "start_screen", "window", "skip_version") if self.data.get(key)}
+        kept = {key: self.data[key] for key in self.ALWAYS_KEPT if self.data.get(key)}
         self.data = {"remember": remember}
         if remember:
             self.data["picks"] = picks or {}
@@ -100,7 +102,7 @@ class Settings:
         self._write()
 
     def put(self, key: str, value) -> None:
-        """Save one setting that's always kept ("start_screen", "window", "skip_version")."""
+        """Save one of the ALWAYS_KEPT settings."""
         self.data[key] = value
         self._write()
 
@@ -110,10 +112,16 @@ class Settings:
         self._write()
 
     def _write(self) -> None:
-        try:
-            self.path.write_text(json.dumps(self.data, indent=2, ensure_ascii=False), encoding="utf-8")
+        text = json.dumps(self.data, indent=2, ensure_ascii=False)
+        try:  # into a second file first: if the PC goes off halfway, the old settings are still there
+            tmp = self.path.with_name(self.path.name + ".tmp")
+            tmp.write_text(text, encoding="utf-8")
+            tmp.replace(self.path)
         except OSError:
-            pass
+            try:  # Windows doesn't replace a file another program is just reading
+                self.path.write_text(text, encoding="utf-8")
+            except OSError:
+                pass
 
 
 def is_frozen() -> bool:
@@ -152,13 +160,19 @@ class ChampionCatalog:
         self._sent: set[str] = set()  # champions whose icon went to the window
 
     def start(self) -> None:
+        """Load the list; called again later (the app can run for days), it only looks for a newer one."""
+        self.checked = False
         threading.Thread(target=self._load, daemon=True).start()
 
     @staticmethod
     def _read(path: Path) -> list[dict]:
         data = json.loads(path.read_text(encoding="utf-8"))["data"]
-        return sorted(({"id": c["id"], "name": c["name"], "key": int(c["key"])} for c in data.values()),
-                      key=lambda c: c["name"].lower())
+        champions = []
+        for c in data.values():
+            info = c.get("info") or {}
+            champions.append({"id": c["id"], "name": c["name"], "key": int(c["key"]), "tags": c.get("tags") or [],
+                              "attack": info.get("attack", 0), "magic": info.get("magic", 0)})
+        return sorted(champions, key=lambda c: c["name"].lower())
 
     def _load_saved(self) -> bool:
         """The newest champion list on disk, if there's a readable one."""
@@ -172,8 +186,9 @@ class ChampionCatalog:
         return False
 
     def _load(self) -> None:
-        saved = self._load_saved()
-        if saved:
+        saved = bool(self.champions)
+        if not saved and self._load_saved():
+            saved = True
             self.events.put(("catalog", self.champions))
             self._icons(download=False)
         try:
@@ -194,6 +209,19 @@ class ChampionCatalog:
                 self.events.put(("catalog_error", f"Couldn't load the champion list from Riot ({exc})."))
                 return
         self._icons(download=True)
+        self._tidy()
+
+    def _tidy(self) -> None:
+        """Delete what the app doesn't use anymore: older champion lists, and leftovers of the browser mode
+        that versions up to 2.1 had."""
+        import shutil
+
+        old = [p for p in self.cache.glob("champions_*.json") if p.stem != f"champions_{self.version}"]
+        for path in (*old, self.cache / "matchup_cache.json"):
+            with contextlib.suppress(OSError):
+                path.unlink()
+        for folder in self.cache.glob("browser-driver-*"):
+            shutil.rmtree(folder, ignore_errors=True)
 
     def _icons(self, download: bool) -> None:
         """Send every icon we don't have in memory yet: from disk, or from Riot if `download`."""
@@ -243,6 +271,33 @@ class IconStore:
     def add(self, name: str, data: bytes) -> None:
         self.raw[champion_slug(name)] = data
 
+    BADGES = {"Streamer": ("S", "#e5383b"), "Pro": ("P", "#2f7de1")}
+
+    def badge(self, status: str, size: int) -> tk.PhotoImage | None:
+        """The small mark next to a name: a red S for streamers, a blue P for pros."""
+        if status not in self.BADGES:
+            return None
+        key = (f"badge {status}", size, False)
+        if key not in self.images:
+            letter, color = self.BADGES[status]
+            if self.pil:
+                from PIL import Image, ImageDraw, ImageFont, ImageTk
+                big = size * 4  # drawn big and scaled down: smooth edges
+                img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+                draw = ImageDraw.Draw(img)
+                draw.rounded_rectangle((0, 0, big - 1, big - 1), big * 0.24, fill=color)
+                draw.text((big / 2, big / 2), letter, fill="#ffffff", font=ImageFont.load_default(big * 0.8), anchor="mm",
+                          stroke_width=max(1, big // 28), stroke_fill="#ffffff")
+                self.images[key] = ImageTk.PhotoImage(img.resize((size, size), Image.LANCZOS))
+            else:
+                self.images[key] = tk.PhotoImage(width=size, height=size)
+                self.images[key].put(color, to=(0, 0, size, size))
+        return self.images[key]
+
+    def blank(self, size: int) -> tk.PhotoImage:
+        """Nothing, as wide as a badge: keeps names without one in line with the others."""
+        return self.images.setdefault(("blank", size, False), tk.PhotoImage(width=size, height=size))
+
     def get(self, name: str, size: int, grey: bool = False) -> tk.PhotoImage | None:
         """Icon at `size` px; `grey=True` gives a dimmed black & white version (needs Pillow)."""
         slug = champion_slug(name)
@@ -261,7 +316,9 @@ class IconStore:
                 img = img.crop((w // 20, h // 20, w - w // 20, h - h // 20)).resize((size, size), Image.LANCZOS)
                 if grey:
                     from PIL import ImageEnhance, ImageOps
-                    img = ImageEnhance.Brightness(ImageOps.grayscale(img).convert("RGBA")).enhance(0.35)
+                    alpha = img.getchannel("A")
+                    img = ImageEnhance.Brightness(ImageOps.grayscale(img).convert("RGBA")).enhance(0.6 if name.startswith("rune ") else 0.35)
+                    img.putalpha(alpha)
                 photo = ImageTk.PhotoImage(img)
             else:
                 if grey:
@@ -334,6 +391,33 @@ class FlatButton(tk.Label):
     def set_enabled(self, enabled: bool) -> None:
         self._enabled = enabled
         self.configure(fg=self._fg if enabled else C["muted"], cursor="hand2" if enabled else "arrow")
+
+
+NEWS = "<<News>>"
+REFRESH_HOURS = 6
+
+
+class WakingQueue(queue.Queue):
+    """News for the window from other threads. Wakes the window at once, so it doesn't have to keep
+    looking (which costs a little CPU all day long while the app waits in the tray)."""
+
+    def __init__(self, root: tk.Tk):
+        super().__init__()
+        self.root = root
+        self.woken = False
+        try:  # Tcl built with threads (the normal case): other threads may wake the window directly
+            self.can_wake = root.tk.eval("set tcl_platform(threaded)") == "1"
+        except tk.TclError:
+            self.can_wake = False
+
+    def put(self, item, *_a, **_kw) -> None:
+        super().put(item)
+        if self.can_wake and not self.woken:
+            self.woken = True  # until the window has looked
+            try:
+                self.root.event_generate(NEWS, when="tail")
+            except (tk.TclError, RuntimeError):  # not running yet, or closing
+                self.woken = False
 
 
 class QueueWriter(io.TextIOBase):
@@ -421,8 +505,6 @@ def play_chime(kind: str = "done", fallback=None) -> None:
         fallback()
 
 
-# ------------------------------------------------------------------ time estimate
-
 def fmt_duration(seconds: float) -> str:
     seconds = int(round(max(0.0, seconds)))
     h, rest = divmod(seconds, 3600)
@@ -434,97 +516,48 @@ def fmt_duration(seconds: float) -> str:
     return f"{s}s"
 
 
-class EtaTracker:
-    """Estimates time left from the "[done/total]" progress lines.
-
-    A run has one scraping phase per counters target (one in total for a matchup sheet);
-    phases still to come are assumed to take as long as the current one.
-    """
-
-    def __init__(self, phases: int = 1, clock=time.monotonic):
-        self.clock = clock
-        self.started = clock()
-        self.phases = max(1, phases)
-        self.phase = 0
-        self.phase_started: float | None = None
-        self.done = self.total = 0
-        self.eta_at: float | None = None
-
-    def new_phase(self) -> None:
-        self.phase = min(self.phase + 1, self.phases)
-        self.phase_started = self.clock()
-        self.done = self.total = 0
-        self.eta_at = None
-
-    def progress(self, done: int, total: int) -> None:
-        if self.phase_started is None:
-            self.new_phase()
-        now = self.clock()
-        self.done, self.total = done, total
-        if done >= min(3, total) and total:  # a few pages in, so the rate means something
-            per_page = (now - self.phase_started) / done
-            later_phases = (self.phases - self.phase) * total * per_page
-            self.eta_at = now + per_page * (total - done) + later_phases
-
-    def remaining(self) -> float | None:
-        return None if self.eta_at is None else max(0.0, self.eta_at - self.clock())
-
-    def elapsed(self) -> float:
-        return self.clock() - self.started
-
-
 # ------------------------------------------------------------------ background job
 
 class Job:
-    """Runs `lol-matchup gen` / `lol-counters` (same code) in a thread with its own event loop."""
+    """Runs the matchup sheet / counter finder (same code as the command line) in a thread."""
 
-    def __init__(self, mode: str, argv: list[str], events: queue.Queue):
-        self.mode, self.argv, self.events = mode, argv, events
-        self.loop = None  # asyncio loop and task, while running
-        self.task = None
-        self.stopping = False
+    def __init__(self, mode: str, argv: list[str], events: queue.Queue, champions: dict[int, str] | None = None):
+        self.mode, self.argv, self.events, self.champions = mode, argv, events, champions
+        self.stopping = threading.Event()
 
     def start(self) -> None:
         threading.Thread(target=self._thread, daemon=True).start()
 
     def stop(self) -> None:
-        self.stopping = True
-        if self.loop and self.task:
-            self.loop.call_soon_threadsafe(self.task.cancel)
+        self.stopping.set()
 
     def _thread(self) -> None:
-        import asyncio
-
         writer = QueueWriter(self.events)
         collect: dict = {}
         code = 1
         with contextlib.redirect_stdout(writer), contextlib.redirect_stderr(writer):
             try:
-                code = asyncio.run(self._main(collect))
+                code = self._work(collect)
             except Exception:
                 print(traceback.format_exc())
             writer.flush()
-        self.events.put(("done", code, collect, self.stopping))
+        self.events.put(("done", code, collect, self.stopping.is_set()))
 
-    async def _main(self, collect: dict) -> int:
-        import asyncio
-
+    def _work(self, collect: dict) -> int:
         from . import cli, counters
-        from .scraper import ScrapeError
+        from .ugg_data import DataUnavailable, Stopped
 
-        self.loop = asyncio.get_running_loop()
-        self.task = asyncio.current_task()
         try:
             if self.mode == "counters":
                 args = counters.build_parser().parse_args(self.argv)
-                return await counters.run(args, collect)
+                return counters.run(args, collect, champions=self.champions, stop=self.stopping)
             args = cli.build_parser().parse_args(["gen", *self.argv])
-            return await cli.cmd_gen(args, collect)
-        except asyncio.CancelledError:
+            return cli.cmd_gen(args, collect, champions=self.champions, stop=self.stopping)
+        except Stopped:
             print("Stopped.")
             return 130
-        except ScrapeError as exc:
-            print(f"ERROR: {exc}")
+        except DataUnavailable as exc:
+            print(f"ERROR: couldn't read u.gg's data: {exc}")
         except PermissionError as exc:
             print(f"ERROR: couldn't write {exc.filename!r}. Is it open in Excel? Close it and press START again.")
         except SystemExit:  # argparse rejected something
@@ -535,16 +568,20 @@ class Job:
 # ------------------------------------------------------------------ the app
 
 class App:
-    def __init__(self, root: tk.Tk):
+    def __init__(self, root: tk.Tk, hidden: bool = False):
         self.root = root
-        self.events: queue.Queue = queue.Queue()
+        self.hidden = hidden  # in the tray, no window on the screen
+        self.events: queue.Queue = WakingQueue(root)
         self.icons = IconStore()
         self.catalog = ChampionCatalog(self.events)
         self.champions: list[dict] = []
         self.catalog_error: str | None = None
         self.job: Job | None = None
         self.mode = "counters"
-        self.live = None  # live champ select state (created when that screen is first opened)
+        self.live = None  # what's going on in the League client (LiveState; created right after the window is up)
+        self.draft_seen = False
+        self.loaded_at = time.time()
+        self.tray = None
         self.live_screen = None
         # each screen keeps its own picks: counters targets vs. the champions you play
         self.sel_by_mode: dict[str, list[str]] = {"counters": [], "matchups": []}
@@ -557,12 +594,12 @@ class App:
         self.settings = Settings()
         self.remember = tk.BooleanVar(value=self.settings.remember)
         self.opt_vars = {
-            "patch": tk.StringVar(value=""), "workers": tk.StringVar(value="4"),
-            "min_pick": tk.StringVar(value="0.5"), "top": tk.StringVar(value="15"),
-            "min_matches": tk.StringVar(value="100"),
-            "show_browser": tk.BooleanVar(value=False), "real_chrome": tk.BooleanVar(value=False),
-            "sound": tk.BooleanVar(value=True), "cache": tk.BooleanVar(value=True),
+            "patch": tk.StringVar(value=""), "min_pick": tk.StringVar(value="0.5"),
+            "min_matches": tk.StringVar(value="100"), "sound": tk.BooleanVar(value=True),
         }
+        rank = self.settings.data.get("rank")
+        self.rank_var = tk.StringVar(value=rank if rank in RANK_LABELS else "auto")  # auto: your own rank
+        self.in_tray = tk.BooleanVar(value=bool(self.settings.data.get("tray")))
         self._load_remembered()
         self.tiles: dict[str, dict] = {}
         self.scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
@@ -598,9 +635,17 @@ class App:
             self.show_home()
         if self.settings.data.get("live", {}).get("on_top"):
             root.attributes("-topmost", True)
+        root.bind(NEWS, lambda e: self._look())
         root.after(10, self._poll)
+        root.after(300, self.follow_league)  # after the window is up, so it doesn't slow the start down
         from .update_gui import Updates
         self.updates = Updates(self)  # looks for a newer release on GitHub, a moment after the window is up
+        single.listen(lambda: self.events.put(("show",)))
+        if self.in_tray.get():
+            if hidden:
+                self._start_tray()  # it's all there is to see
+            else:
+                root.after(800, self._start_tray)
         root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def px(self, n: float) -> int:
@@ -655,7 +700,31 @@ class App:
 
     # ---------------------------------------------------------------- event pump
 
+    def follow_league(self) -> None:
+        """Connect to the League client, whichever screen is open: champ select can start any time."""
+        if self.live is None:
+            from .live_gui import LiveState
+            self.live = LiveState(self)
+
+    def refresh_if_old(self) -> None:
+        """The app can wait in the tray for days: when you're about to play, look for a new patch, new
+        champions and a new version of the app again."""
+        if time.time() - self.loaded_at < REFRESH_HOURS * 3600 or self.running or (self.live and self.live.draft):
+            return
+        self.loaded_at = time.time()
+        self.catalog.start()
+        self.updates.check()
+        if self.live:
+            self.live.reload()
+
     def _poll(self) -> None:
+        """Safety net: other threads normally wake the window themselves (WakingQueue)."""
+        self._look()
+        self.root.after(500 if self.events.can_wake else 40, self._poll)
+
+    def _look(self) -> None:
+        """Handle everything that's new."""
+        self.events.woken = False
         try:
             for _ in range(400):
                 event = self.events.get_nowait()
@@ -673,6 +742,7 @@ class App:
                         self.tiles = {}
                         self._build_tiles()
                 elif kind == "catalog_error":
+                    self.root.after(30_000, self.catalog.start)  # e.g. started with Windows, before the internet was there
                     self.catalog_error = event[1]
                     if hasattr(self, "grid_status") and self.grid_status.winfo_exists():
                         self.grid_status.configure(text=event[1] + " Check your internet connection and restart.")
@@ -684,30 +754,122 @@ class App:
                 elif kind == "icons_done":
                     if self.live_screen:
                         self.live_screen.icons_ready()
+                elif kind == "show":
+                    self.show_window()
+                elif kind == "quit":
+                    return self.quit()
                 elif kind == "update":
                     self.updates.handle(event[1], event[2])
                 elif kind == "log":
                     self._log(event[1])
                 elif kind == "done":
                     self._job_done(*event[1:])
+            self.root.after(1, self._look)  # more than 400: let the window breathe, then go on
         except queue.Empty:
             pass
-        if self.live and not self.live_screen:  # live screen closed: keep following the client anyway
-            try:
-                while True:
-                    kind, data, at = self.live.q.get_nowait()
-                    if kind != "data":
-                        self.live.handle(kind, data, at)
-                    if kind == "session" and data and not self.running:
-                        self.show_live()  # champ select started: jump to the live screen
-                        break
-            except queue.Empty:
-                pass
-        self.root.after(50, self._poll)
+        if self.live is None:
+            return
+        if self.live_screen:
+            self.live_screen.pump()
+        else:
+            self.live.news()
+        if not self.live.draft:
+            self.draft_seen = False
+        elif not self.draft_seen:  # champ select started: open the live screen
+            self.draft_seen = True
+            if not self.live_screen and not self.running:
+                self.show_live()
+            if self.hidden:
+                self.show_window(focus=False)
+
+    # ---------------------------------------------------------------- rank
+
+    def rank_id(self) -> str:
+        """The u.gg rank whose numbers are shown."""
+        chosen = self.rank_var.get()
+        mine = self.settings.data.get("my_rank")
+        return chosen if chosen in RANK_LABELS else mine if mine in RANK_LABELS else EMERALD_PLUS
+
+    def rank_text(self) -> str:
+        yours = self.rank_var.get() == "auto" and self.settings.data.get("my_rank") in RANK_LABELS
+        return RANK_LABELS[self.rank_id()] + (" (your rank)" if yours else "")
+
+    def rank_menu(self, parent, changed) -> tk.Menu:
+        menu = self.menu(parent)
+
+        def pick() -> None:
+            self.settings.put("rank", self.rank_var.get())
+            if self.live:
+                self.live.rank_changed()
+            changed()
+
+        mine = RANK_LABELS.get(self.settings.data.get("my_rank"), "")
+        menu.add_radiobutton(label="My rank" + (f": {mine}" if mine else " (read from League once it's open)"),
+                             variable=self.rank_var, value="auto", command=pick)
+        menu.add_separator()
+        for rank, _url, label in RANKS:
+            menu.add_radiobutton(label=label, variable=self.rank_var, value=rank, command=pick)
+        return menu
+
+    def menu(self, parent) -> tk.Menu:
+        return tk.Menu(parent, tearoff=0, bg=C["card"], fg=C["text"], activebackground=C["hover"],
+                       activeforeground=C["text"], selectcolor=C["gold"], font=self.f["body"], bd=0)
+
+    # ---------------------------------------------------------------- tray
+
+    def tray_text(self) -> str:
+        from .tray import can_autostart
+        return "Start with Windows and wait in the tray" if can_autostart() else "Wait in the tray when closed"
+
+    def tray_changed(self) -> None:
+        """The option was switched on or off."""
+        from .tray import set_autostart
+        on = self.in_tray.get()
+        self.settings.put("tray", on)
+        set_autostart(on)
+        if on:
+            self._start_tray()
+        elif self.tray:
+            self.tray.stop()
+            self.tray = None
+
+    def _start_tray(self) -> None:
+        if self.tray:
+            return
+        try:
+            from .tray import Tray, follow_moved_exe
+            self.tray = Tray(asset("icon.png"), lambda: self.events.put(("show",)), lambda: self.events.put(("quit",)))
+            follow_moved_exe()
+        except Exception:  # noqa: BLE001 - no tray here (or no pystray): behave like without the option
+            self.tray = None
+            if self.hidden:
+                self.show_window()
+
+    def hide_window(self) -> None:
+        self.save_everything()
+        self.hidden = True
+        self.root.withdraw()
+        if not self.settings.data.get("tray_told"):
+            self.settings.put("tray_told", True)
+            self.tray.tell("Still running here. It opens by itself when champ select starts.")
+
+    def show_window(self, focus: bool = True) -> None:
+        """Out of the tray (or from behind other windows) to the front. Without `focus`, League keeps the keyboard."""
+        root = self.root
+        self.hidden = False
+        self.refresh_if_old()
+        root.deiconify()
+        self.window.shown()
+        root.lift()
+        root.attributes("-topmost", True)  # Windows doesn't always let a program take the focus; this always works
+        if not (self.live and self.live.on_top.get()):
+            root.after(400, lambda: root.attributes("-topmost", False))
+        if focus:
+            root.focus_force()
 
     # ---------------------------------------------------------------- remembered picks
 
-    _SAVED_OPTIONS = ("workers", "min_pick", "min_matches", "show_browser", "real_chrome", "sound", "cache")
+    _SAVED_OPTIONS = ("min_pick", "min_matches", "sound")
 
     def _load_remembered(self) -> None:
         if not self.settings.remember:
@@ -739,14 +901,21 @@ class App:
         self._save_remembered()
 
     def _on_close(self) -> None:
+        """The window's X."""
+        if self.tray:
+            self.hide_window()
+        else:
+            self.quit()
+
+    def quit(self) -> None:
         self.save_everything()
         if self.live:
             self.live.stop()
         if self.job:
             self.job.stop()
-            self.root.after(1500, self.root.destroy)  # give the browser a moment to close
-        else:
-            self.root.destroy()
+        if self.tray:
+            self.tray.stop()
+        self.root.destroy()
 
     # ---------------------------------------------------------------- home
 
@@ -789,10 +958,13 @@ class App:
                         "Pick the champions you play.\nSee how each does vs every laner.", lambda: self.show_setup("matchups"))
         self._home_card(cards, "◉", "Live champ select",
                         "Reads champ select from League.\nYour best pick the moment\nyour opponent locks in.", self.show_live)
-        tk.Checkbutton(wrap, text="Open Live champ select when the app starts", variable=self.start_live,
-                       command=self.save_start_screen, bg=C["bg"], fg=C["muted"], selectcolor=C["card"],
-                       activebackground=C["bg"], activeforeground=C["text"], font=self.f["body"], bd=0,
-                       highlightthickness=0, cursor="hand2").pack(pady=(self.px(22), 0))
+        checks = tk.Frame(wrap, bg=C["bg"])
+        checks.pack(pady=(self.px(22), 0))
+        for text, var, command in (("Open Live champ select when the app starts", self.start_live, self.save_start_screen),
+                                   (self.tray_text(), self.in_tray, self.tray_changed)):
+            tk.Checkbutton(checks, text=text, variable=var, command=command, bg=C["bg"], fg=C["muted"],
+                           selectcolor=C["card"], activebackground=C["bg"], activeforeground=C["text"],
+                           font=self.f["body"], bd=0, highlightthickness=0, cursor="hand2").pack(anchor="w")
 
     def _home_card(self, parent, glyph, title, text, command) -> None:
         card = tk.Frame(parent, bg=C["card"], width=self.px(300), height=self.px(220), cursor="hand2",
@@ -879,7 +1051,7 @@ class App:
                                     fg=C["muted"], bg=C["panel"], font=self.f["body"])
         self.grid_status.grid(row=0, column=0, padx=self.px(20), pady=self.px(20))
         self.grid_scroll.canvas.bind("<Configure>", self._on_grid_resize, add="+")
-        self._cols = 0
+        self._cols, self._cell = 0, self._tile_size() + self.px(14)
         if self.champions:
             self._build_tiles()
 
@@ -894,20 +1066,20 @@ class App:
         checks.pack(anchor="w", pady=(self.px(6), 0))
         v = self.opt_vars
         self._opt_entry(opts, "Patch", v["patch"], 7, "blank = latest")
-        self._opt_entry(opts, "Tabs", v["workers"], 3, "Tabs: pages loaded at once, only used by the browser fallback")
         self._opt_entry(opts, "Min pick %", v["min_pick"], 4)
         if counters_mode:
             self._opt_entry(opts, "Min games", v["min_matches"], 5)
-        options = [("Remember my picks", self.remember, self._save_remembered), ("Sound when done", v["sound"], None),
-                   None,  # the rest only matters if the app has to fall back to loading u.gg's pages in a browser
-                   ("Reuse results (24h)", v["cache"], None), ("Show browser", v["show_browser"], None),
-                   ("Use my Chrome", v["real_chrome"], None)]
-        for option in options:
-            if option is None:
-                tk.Label(checks, text="Browser fallback:", fg=C["muted"], bg=C["panel"], font=self.f["small"]).pack(
-                    side="left", padx=(self.px(18), 0))
-                continue
-            label, var, command = option
+        rank_btn = FlatButton(opts, "", None, font=self.f["body"], padx=self.px(10), pady=self.px(3))
+
+        def paint_rank() -> None:
+            rank_btn.configure(text=f"Rank: {self.rank_text()}  ▾")
+
+        rank_btn._command = lambda: self.rank_menu(rank_btn, paint_rank).tk_popup(
+            rank_btn.winfo_rootx(), rank_btn.winfo_rooty())
+        paint_rank()
+        rank_btn.pack(side="left", padx=(self.px(14), 0))
+        for label, var, command in (("Remember my picks", self.remember, self._save_remembered),
+                                    ("Sound when done", v["sound"], None)):
             tk.Checkbutton(checks, text=label, variable=var, command=command, bg=C["panel"], fg=C["text"],
                            selectcolor=C["card"], activebackground=C["panel"], activeforeground=C["text"],
                            font=self.f["body"], highlightthickness=0, bd=0).pack(side="left", padx=(self.px(10), 0))
@@ -978,6 +1150,7 @@ class App:
             self._set_tile_icon(tile)
             self._paint_tile(tile)
         self._cols = 0
+        self._cell = max(size, *(t["txt"].winfo_reqwidth() for t in self.tiles.values())) + self.px(14)
         self._on_grid_resize()
 
     def _set_tile_icon(self, tile) -> None:
@@ -996,14 +1169,15 @@ class App:
 
     def _on_grid_resize(self, event=None) -> None:
         width = event.width if event else self.grid_scroll.canvas.winfo_width()
-        cols = max(1, width // (self._tile_size() + self.px(14)))
+        cols = max(1, width // self._cell)
         if cols != self._cols:
+            for col in range(max(cols, self._cols)):  # equal widths, or the last column gets cut off
+                self.grid_frame.grid_columnconfigure(col, minsize=self._cell if col < cols else 0)
             self._cols = cols
             self._filter_tiles()
 
     def _visible(self) -> list[str]:
         q = champion_slug(self.search.get()) if hasattr(self, "search") else ""
-        from .data import CHAMP_ALIASES
         alias = CHAMP_ALIASES.get(self.search.get().strip().lower()) if q else None
         return [c["name"] for c in self.champions
                 if not q or q in champion_slug(c["name"]) or (alias and c["name"] == alias)]
@@ -1081,8 +1255,6 @@ class App:
         if not self.selected:
             return False, "Pick at least one champion"
         n = len(self.selected)
-        if self.mode == "counters":
-            return True, f"{n} champion{'s' if n > 1 else ''} · {n} download{'s' if n > 1 else ''} from u.gg"
         return True, f"{n} champion{'s' if n > 1 else ''} · {n} download{'s' if n > 1 else ''} from u.gg"
 
     # ---------------------------------------------------------------- run
@@ -1091,20 +1263,13 @@ class App:
         v = self.opt_vars
         argv: list[str] = []
         try:
-            workers = int(v["workers"].get() or 4)
             min_pick = float((v["min_pick"].get() or "0.5").replace(",", "."))
         except ValueError:
-            self.start_hint.configure(text="Tabs and Min pick % must be numbers", fg=C["red"])
+            self.start_hint.configure(text="Min pick % must be a number", fg=C["red"])
             return None
-        argv += ["--workers", str(max(1, workers)), "--min-pick-rate", str(max(0.0, min_pick))]
+        argv += ["--rank", RANK_URLS[self.rank_id()], "--min-pick-rate", str(max(0.0, min_pick))]
         if v["patch"].get().strip():
             argv += ["--patch", v["patch"].get().strip()]
-        if v["show_browser"].get():
-            argv.append("--show-browser")
-        if v["real_chrome"].get():
-            argv.append("--real-chrome")
-        if not v["cache"].get():
-            argv.append("--no-cache")
         if self.mode == "counters":
             try:
                 min_matches = int(v["min_matches"].get() or 100)
@@ -1118,7 +1283,6 @@ class App:
         else:
             argv = ["--lane", self.lane, "--champs", *self.selected, *argv, "--out", str(output_dir() / "Matchups.xlsx")]
         if v["patch"].get().strip():
-            from .data import normalize_patch
             try:
                 normalize_patch(v["patch"].get())
             except ValueError:
@@ -1137,7 +1301,7 @@ class App:
         self.show_run()
         self._log("$ " + ("lol-counters " if self.mode == "counters" else "lol-matchup gen ")
                   + " ".join(f'"{a}"' if " " in a else a for a in argv), "cmd")
-        self.job = Job(self.mode, argv, self.events)
+        self.job = Job(self.mode, argv, self.events, {c["key"]: c["name"] for c in self.champions})
         self.job.start()
 
     def show_run(self) -> None:
@@ -1162,7 +1326,7 @@ class App:
         self.status_lbl = tk.Label(line, text="Getting data from u.gg…",
                                    fg=C["text"], bg=C["bg"], font=self.f["body"], anchor="w")
         self.status_lbl.pack(side="left", fill="x")
-        self.eta = EtaTracker(len(self.selected) if self.mode == "counters" else 1)
+        self.started = time.monotonic()
         self.running = True
         self._tick()
         self.progress = ttk.Progressbar(status, mode="indeterminate", style="Gold.Horizontal.TProgressbar")
@@ -1188,24 +1352,8 @@ class App:
 
     _PROGRESS = re.compile(r"^\[(\d+)/(\d+)\]")
 
-    def _fold_listener_errors(self, line: str) -> bool:
-        """Swallow patchright's "Error occurred in event listener" tracebacks (harmless browser noise);
-        shows one dim line instead. Returns True if the line was consumed."""
-        if line.strip() == "Error occurred in event listener":
-            self._in_listener_tb = True
-            self._log("  (browser network hiccup, harmless, ignored)", "dim")
-            return True
-        if getattr(self, "_in_listener_tb", False):
-            if line.startswith((" ", "\t", "Traceback")) or not line.strip():
-                return True
-            self._in_listener_tb = False  # the final "SomeError: ..." line ends the traceback
-            return True
-        return False
-
     def _log(self, line: str, tag: str | None = None) -> None:
         if not hasattr(self, "term") or not self.term.winfo_exists():
-            return
-        if tag is None and self._fold_listener_errors(line):
             return
         if tag is None:
             low = line.lower()
@@ -1231,41 +1379,18 @@ class App:
                 self.progress.stop()
                 self.progress.configure(mode="determinate")
             self.progress.configure(maximum=total, value=done)
-            self.eta.progress(done, total)
-            phase = f"  (champion {self.eta.phase}/{self.eta.phases})" if self.eta.phases > 1 else ""
-            self.status_lbl.configure(text=f"Scraping matchups… {done}/{total}{phase}")
-            self._tick(reschedule=False)
-        elif line.startswith("All ") and "saved results" in line:
-            self.status_lbl.configure(text=line)
-        elif line.startswith(("Downloading ", "Reading u.gg")):
-            self.status_lbl.configure(text=line)
-        elif line.startswith("Falling back"):
-            self.status_lbl.configure(text="Loading u.gg's pages in a browser (slower; Cloudflare can take a minute)…")
-        elif line.startswith("Scraping ") or line.startswith("Checking "):
-            if line.startswith("Scraping "):
-                self.eta.new_phase()
-            self.status_lbl.configure(text=line)
+            self.status_lbl.configure(text=f"Downloading from u.gg…  {done} of {total}")
 
-    def _tick(self, reschedule: bool = True) -> None:
-        """Refresh the time label; reschedules itself every second while a job is running."""
-        if not self.running or not self.time_lbl.winfo_exists():
-            return
-        elapsed = fmt_duration(self.eta.elapsed())
-        left = self.eta.remaining()
-        if left is not None:
-            text = f"~{fmt_duration(left)} left  ·  {elapsed} elapsed"
-        elif self.eta.phase_started is not None:
-            text = f"estimating…  ·  {elapsed} elapsed"
-        else:
-            text = f"{elapsed} elapsed"
-        self.time_lbl.configure(text=text)
-        if reschedule:
+    def _tick(self) -> None:
+        """The time next to the progress bar, every second while a job is running."""
+        if self.running and self.time_lbl.winfo_exists():
+            self.time_lbl.configure(text=fmt_duration(time.monotonic() - self.started))
             self.root.after(1000, self._tick)
 
     def _stop(self) -> None:
         if self.job:
             self.job.stop()
-            self.status_lbl.configure(text="Stopping… (closing the browser)")
+            self.status_lbl.configure(text="Stopping…")
             self.stop_btn.set_enabled(False)
 
     def _open_excel(self) -> None:
@@ -1294,10 +1419,8 @@ class App:
         self.excel_path = collect.get("excel")
         self.excel_btn.set_enabled(bool(self.excel_path))
         if not stopped and self.opt_vars["sound"].get():
-            failed = not collect or bool(collect.get("failures")) or any(
-                r.failures for r in collect.get("results") or [])
-            play_chime("error" if failed else "done", fallback=self.root.bell)
-        took = fmt_duration(self.eta.elapsed())
+            play_chime("done" if collect else "error", fallback=self.root.bell)
+        took = fmt_duration(time.monotonic() - self.started)
         self.time_lbl.configure(text=f"Stopped after {took}" if stopped else f"Finished in {took}")
         if stopped:
             self.status_lbl.configure(text="Stopped.", fg=C["yellow"])
@@ -1391,7 +1514,7 @@ class App:
             txt = tk.Frame(head, bg=C["bg"])
             txt.pack(side="left")
             tk.Label(txt, text=f"Best counters vs {result.target}", font=self.f["h1"], fg=C["text"], bg=C["bg"]).pack(anchor="w")
-            tk.Label(txt, text=f"{result.lane.value} · patch {collect.get('patch')} · win rate of the counter against "
+            tk.Label(txt, text=f"{result.lane.value} · {collect.get('rank')} · patch {collect.get('patch')} · win rate of the counter against "
                                f"{result.target}", font=self.f["body"], fg=C["muted"], bg=C["bg"]).pack(anchor="w")
             self._legend(page)
 
@@ -1415,10 +1538,6 @@ class App:
                 for m in thin:
                     self._counter_row(grid, r, "", m, dim=True)
                     r += 1
-            if result.failures:
-                tk.Label(grid, text=f"Couldn't scrape: " + ", ".join(p for p, _a, _r in result.failures),
-                         fg=C["red"], bg=C["panel"], font=self.f["body"], wraplength=self.px(800), justify="left").grid(
-                    row=r, column=0, columnspan=7, sticky="w", padx=self.px(10), pady=self.px(10))
             grid.grid_columnconfigure(7, weight=1)
 
     def _counter_row(self, grid, r: int, rank: str, m, dim: bool) -> None:
@@ -1474,7 +1593,7 @@ class App:
         head.pack(fill="x", pady=(self.px(10), 0))
         tk.Label(head, text=f"Your {collect['lane'].value} matchups", font=self.f["h1"], fg=C["text"],
                  bg=C["bg"]).pack(side="left")
-        tk.Label(head, text=f"  patch {collect.get('patch')} · your win rate vs each enemy · best pick on the right",
+        tk.Label(head, text=f"  {collect.get('rank')} · patch {collect.get('patch')} · your win rate vs each enemy · best pick on the right",
                  font=self.f["body"], fg=C["muted"], bg=C["bg"]).pack(side="left", pady=(self.px(4), 0))
         filt = tk.StringVar()
         fbox = tk.Frame(head, bg=C["card"])
@@ -1567,12 +1686,13 @@ class App:
         filt.trace_add("write", layout)
         layout()
         if collect.get("failures"):
-            tk.Label(page, text=f"{len(collect['failures'])} matchup(s) couldn't be scraped (N/A); see the terminal.",
+            tk.Label(page, text=f"{len(collect['failures'])} matchup(s) have no games on u.gg (N/A).",
                      fg=C["yellow"], bg=C["bg"], font=self.f["body"]).pack(anchor="w", pady=(self.px(6), 0))
 
 
 def main() -> int:
-    if not single.claim():
+    from_windows = "--tray" in sys.argv[1:]  # started by Windows: straight to the tray
+    if not single.claim(quiet=from_windows):
         return 0  # already open: its window is in front now
     # A windowed .exe has no console: give print() somewhere harmless to go.
     if sys.stdout is None:
@@ -1591,7 +1711,10 @@ def main() -> int:
         except Exception:
             pass
     root = tk.Tk()
-    App(root)
+    hidden = from_windows and bool(Settings().data.get("tray"))
+    if hidden:
+        root.withdraw()
+    App(root, hidden)
     root.mainloop()
     single.release()  # downloads in the background may take a moment to stop: don't block a new start
     return 0

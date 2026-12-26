@@ -6,7 +6,7 @@ win rate, one file) and the matchups file of every champion in your pool for tha
 file holds that champion's results against *every* opponent, so when an enemy locks in, the answer
 is a lookup in memory (well under a millisecond), with no download at that moment.
 
-Files are also saved on disk (only the slice we use: world, Emerald+, ~1/30 of the download) and
+Files are also saved on disk (only the slice we use: world, one rank, ~1/30 of the download) and
 reused for up to MAX_STALE hours, refreshed in the background after FRESH hours, so even the first
 champ select after starting the app doesn't wait for the network.
 """
@@ -24,13 +24,15 @@ from pathlib import Path
 
 from .data import Lane, patch_display
 from .models import rate
-from .ugg_data import BASE, DDRAGON, EMERALD_PLUS, WORLD, MatchupFile, NotFound, _get_json
+from .ugg_data import (BASE, DDRAGON, EMERALD_PLUS, RANK_URLS, WORLD, DataUnavailable, MatchupFile, NotFound, _get_json,
+                       rank_block)
 
 FRESH_HOURS = 6.0
 MAX_STALE_HOURS = 24.0
 MIN_NEW_PATCH_SHARE = 0.3  # newest patch has < 30% of the previous patch's games -> keep using the previous one
 PRIOR_GAMES = 250  # same as the website: win rates are ranked as if 250 extra games were played at 50%
 MIN_COUNTER_GAMES = 100
+FEW_COUNTER_GAMES = 30  # used instead if a small rank (Iron, Master+...) has hardly anyone with 100
 LEE_SIN = 64  # a champion with lots of games in every patch, to check which patch u.gg has
 
 RANKING_ROLES = {Lane.TOP: "top", Lane.JG: "jungle", Lane.MID: "mid", Lane.ADC: "adc", Lane.SUP: "supp"}
@@ -38,9 +40,6 @@ POSITIONS = {"top": Lane.TOP, "jungle": Lane.JG, "middle": Lane.MID, "mid": Lane
              "bot": Lane.ADC, "adc": Lane.ADC, "utility": Lane.SUP, "support": Lane.SUP}
 
 
-RANK_URLS = {"8": "overall", "12": "iron", "7": "bronze", "6": "silver", "5": "gold", "4": "platinum",
-             "10": "platinum_plus", "16": "emerald", "17": "emerald_plus", "3": "diamond", "11": "diamond_plus",
-             "2": "master", "14": "master_plus", "13": "grandmaster", "1": "challenger"}
 RANKING_WINS, RANKING_GAMES = 2, 3
 
 
@@ -90,7 +89,6 @@ class Draft:
     allies: list[Player]
     enemies: list[Player]
     banned: set[int]
-    phase: str = ""
     my_ban: str = ""  # "pending" (you still have to ban), "done", or "" (no bans for you in this game)
 
     @property
@@ -131,7 +129,7 @@ def parse_session(session: dict) -> Draft:
     allies = [player(p) for p in session.get("myTeam") or []]
     enemies = [player(p) for p in session.get("theirTeam") or []]
     me = next((p for p in allies if p.me), None)
-    return Draft(me.lane if me else None, me, allies, enemies, banned, str((session.get("timer") or {}).get("phase", "")), my_ban)
+    return Draft(me.lane if me else None, me, allies, enemies, banned, my_ban)
 
 
 def lobby_lane(lobby: dict | None) -> Lane | None:
@@ -200,6 +198,21 @@ class BanRow:
 
 
 @dataclass
+class SafeRow:
+    """A pool champion's outlook while the lane opponent isn't known yet."""
+    champion: str
+    win_rate: float  # expected, over everyone you could still meet
+    games: int
+    worst: tuple[str, float] | None  # the common opponent it does worst against, its win rate there
+    unavailable: str = ""
+    in_pool: bool = True
+
+    @property
+    def rating(self) -> str:
+        return rate(self.win_rate)
+
+
+@dataclass
 class Answer:
     lane: Lane
     enemy: str | None
@@ -207,8 +220,11 @@ class Answer:
     picks: list[Row] = field(default_factory=list)  # your pool, best first
     counters: list[Row] = field(default_factory=list)  # anyone, best first
     missing: list[str] = field(default_factory=list)  # pool champions whose data isn't loaded yet
+    safest: list[SafeRow] = field(default_factory=list)  # filled while your opponent isn't known in champ select
     counters_loading: bool = False
     candidates: list[tuple[str, float]] = field(default_factory=list)  # other possible lane opponents
+    my_pick: str | None = None  # what you hover or locked
+    bans: list[BanRow] = field(default_factory=list)
     compute_ms: float = 0.0
 
 
@@ -217,16 +233,16 @@ class Answer:
 class LiveData:
     """u.gg data for live use: kept in memory, saved on disk, loaded ahead of time."""
 
-    def __init__(self, names_by_id: dict[int, str], riot_version: str | None = None, *, fetch: Callable = _get_json,
+    def __init__(self, names_by_id: dict[int, str], riot_version: str | None = None, *, fetch: Callable | None = None,
                  cache_dir: Path | None = None, clock: Callable[[], float] = time.time, rank: str = EMERALD_PLUS,
                  on_update: Callable[[], None] | None = None, log: Callable[[str], None] = lambda s: None):
         self.names_by_id = dict(names_by_id)
         self.ids_by_name = {n: i for i, n in self.names_by_id.items()}
         self.riot_version = riot_version
-        self.fetch, self.clock, self.rank, self.log = fetch, clock, rank, log
+        self.fetch, self.clock, self.rank, self.log = fetch or _get_json, clock, rank, log
         self.on_update = on_update or (lambda: None)
         if cache_dir is None:
-            from .cache import app_data_dir
+            from .data import app_data_dir
             cache_dir = app_data_dir() / "live"
         self.dir = cache_dir
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -235,6 +251,7 @@ class LiveData:
         self.files: dict[str, MatchupFile] = {}
         self.ranking: dict[Lane, dict[int, tuple[int, int]]] | None = None
         self.failed: dict[str, str] = {}
+        self._chances: tuple | None = None
         self._lock = threading.Lock()
         self._jobs: dict[str, Future] = {}
         self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="ugg")
@@ -268,7 +285,9 @@ class LiveData:
             pass
 
     def _slim(self, raw: dict) -> dict:
-        ranks = raw[WORLD][self.rank]
+        ranks = rank_block(raw, self.rank)
+        if ranks is None:
+            raise DataUnavailable("unexpected data format")
         return {WORLD: {self.rank: {role: [[r[:3] for r in entry[0]], entry[1] if len(entry) > 1 else 0]
                                     for role, entry in ranks.items() if isinstance(entry, list) and entry}}}
 
@@ -290,7 +309,7 @@ class LiveData:
         return major, minor
 
     def _total_games(self, raw: dict) -> int:
-        ranks = raw.get(WORLD, {}).get(self.rank, {})
+        ranks = rank_block(raw, self.rank) or {}
         return sum(r[2] for entry in ranks.values() if isinstance(entry, list) and entry for r in entry[0])
 
     def _resolve_patch(self) -> str:
@@ -324,7 +343,17 @@ class LiveData:
         if self.patch is None:
             self.patch = newest
         self._write(f"patch_{self.rank}.json", {"patch": self.patch, "note": self.patch_note})
+        self._drop_old_patches()
         return self.patch
+
+    def _drop_old_patches(self) -> None:
+        """Saved files of earlier patches are never read again. Everything else (players' matches, say) stays."""
+        for path in self.dir.glob("*_*_*.json"):  # m_16_23_17_122.json, ranking_16_23_17.json, build_16_23_17_122.json
+            if path.name.startswith(("m_", "ranking_", "build_")) and f"_{self.patch}_" not in path.name:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
 
     def patch_ready(self) -> Future:
         return self._once("patch", self._resolve_patch)
@@ -448,9 +477,11 @@ class LiveData:
             ans.picks.sort(key=lambda r: (bool(r.unavailable), -r.reliable))
             if enemy_file:
                 pool_set = set(pool)
-                for o in enemy_file.opponents(lane):
-                    if o.games < MIN_COUNTER_GAMES:
-                        continue
+                opponents = enemy_file.opponents(lane)
+                enough = MIN_COUNTER_GAMES if sum(o.games >= MIN_COUNTER_GAMES for o in opponents) >= 5 else FEW_COUNTER_GAMES
+                for o in opponents:
+                    if o.games < enough:
+                        break  # sorted, most games first
                     m = enemy_file.opponent_win_rate(lane, o.name)
                     ans.counters.append(Row(o.name, m.win_rate, m.matches, self.usual(lane, o.name),
                                             o.name in pool_set, unavailable.get(o.name, "")))
@@ -458,8 +489,45 @@ class LiveData:
                 ans.counters = ans.counters[:12]
             else:
                 ans.counters_loading = True
+        elif draft:
+            ans.safest = self.safest_picks(lane, pool, draft)
         ans.compute_ms = (time.perf_counter() - t0) * 1000
         return ans
+
+    def safest_picks(self, lane: Lane, pool: list[str], draft: Draft | None = None) -> list[SafeRow]:
+        """For when you pick before your lane opponent: how each pool champion does on average against
+        the opponents you can still meet, counting how often each one is picked. Banned champions and
+        ones already in the game are left out, few games count less. Memory only, like answer()."""
+        gone = {self.names_by_id.get(c, "") for c in (draft.banned | draft.taken | draft.ally_picks if draft else ())}
+        banned = {self.names_by_id.get(c, "") for c in draft.banned} if draft else set()
+        taken = {self.names_by_id.get(c, "") for c in draft.taken} if draft else set()
+        lane_rows = (self.ranking or {}).get(lane, {})
+        picked = {self.names_by_id.get(cid, ""): g for cid, (_w, g) in lane_rows.items()}
+        total = sum(picked.values()) or 1
+        out = []
+        for name in pool:
+            f = self.files.get(name)
+            if not f:
+                continue
+            weight = value = 0.0
+            games = 0
+            worst: tuple[float, str, float] | None = None
+            for opp, (opp_wins, g) in f.rows.get(lane, {}).items():
+                w = picked.get(opp, 0) if picked else g
+                if not w or opp in gone:
+                    continue
+                wr = 100.0 * (g - opp_wins) / g
+                fair = reliable_wr(wr, g)
+                weight += w
+                value += w * fair
+                games += g
+                if 200.0 * w / total >= 2.0 and (worst is None or fair < worst[0]):  # one you'll really meet
+                    worst = (fair, opp, wr)
+            if weight:
+                why = "banned" if name in banned else "taken" if name in taken else ""
+                out.append(SafeRow(name, round(value / weight, 2), games, (worst[1], round(worst[2], 1)) if worst else None, why))
+        out.sort(key=lambda r: (bool(r.unavailable), -r.win_rate))
+        return out
 
     def ban_suggestions(self, lane: Lane, pool: list[str], draft: Draft | None = None, top: int = 3) -> list[BanRow]:
         """Who to ban: the champions that beat your pool the most, weighted by how often they're picked
@@ -489,12 +557,19 @@ class LiveData:
         out.sort(key=lambda r: -r.score)
         return out[:top]
 
+    def lane_chances(self, enemy_ids: list[int]) -> dict[int, dict[Lane, float]]:
+        """guess_lanes, remembered: it's asked for again on every redraw."""
+        key = (tuple(enemy_ids), id(self.ranking), len(self.files) if not self.ranking else 0)
+        if self._chances is None or self._chances[0] != key:
+            self._chances = (key, guess_lanes(enemy_ids, self.role_share))
+        return self._chances[1]
+
     def lane_opponent(self, draft: Draft, lane: Lane) -> tuple[str | None, float, list[tuple[str, float]]]:
         """(most likely lane opponent, chance, [(other candidate, chance)])."""
         ids = draft.enemy_ids
         if not ids:
             return None, 0.0, []
-        chances = guess_lanes(ids, self.role_share)
+        chances = self.lane_chances(ids)
         ranked = sorted(((self.names_by_id.get(cid, str(cid)), lanes[lane]) for cid, lanes in chances.items()),
                         key=lambda x: -x[1])
         best, chance = ranked[0]

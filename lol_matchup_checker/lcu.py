@@ -295,8 +295,9 @@ class Watcher:
     """Background thread: finds the client, keeps connected, and reports every change.
 
     on_event(kind, data, received_at) is called from this thread with kind "status" (text),
-    "phase" (e.g. "Lobby", "Matchmaking", "ChampSelect"), "lobby" (dict or None) or "session"
-    (dict or None). received_at is time.perf_counter() when the change reached us.
+    "phase" (e.g. "Lobby", "Matchmaking", "ChampSelect"), "lobby" (dict or None), "session"
+    (dict or None) "player" (your rank and results, see player.py) or
+    "region" (your server, e.g. "EUNE"). received_at is time.perf_counter() when the change reached us.
     """
 
     def __init__(self, on_event: Callable[[str, object, float], None], finder: Finder | None = None):
@@ -306,6 +307,7 @@ class Watcher:
         self.thread = threading.Thread(target=self._run, daemon=True, name="league-client")
         self.ws: WebSocket | None = None
         self.connected = False
+        self._played = False  # a game was played since your results were last read
 
     def start(self) -> None:
         self.thread.start()
@@ -317,6 +319,32 @@ class Watcher:
 
     def _emit(self, kind: str, data, at: float | None = None) -> None:
         self.on_event(kind, data, at if at is not None else time.perf_counter())
+        if kind == "phase":
+            if data == "InProgress":
+                self._played = True
+            elif self._played and data in ("EndOfGame", "Lobby", "None") and self.connected:
+                self._played = False
+                self._load_player(wait_s=8)  # Riot needs a moment to add the game to your history
+
+    def _load_player(self, wait_s: float = 0.0) -> None:
+        """Read your rank and recent results in the background, on a connection of its own."""
+        creds = self.creds
+
+        def work() -> None:
+            from . import player
+
+            if self.stopped.wait(wait_s):
+                return
+            http_ = Http(creds, timeout=20.0)
+            try:
+                self._emit("player", player.load(http_))
+                self._emit("region", (http_.get(player.REGION_PATH) or {}).get("region"))
+            except Exception:  # noqa: BLE001 - nice to have, never needed
+                pass
+            finally:
+                http_.close()
+
+        threading.Thread(target=work, daemon=True, name="player").start()
 
     def _run(self) -> None:
         last_status = None
@@ -353,7 +381,8 @@ class Watcher:
         except OSError:
             http_.close()
             raise
-        self.connected = True
+        self.connected, self.creds = True, creds
+        self._load_player()
         try:
             self.ws = WebSocket(creds)
             for name in EVENTS:

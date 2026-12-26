@@ -101,6 +101,7 @@ class WindowMemory:
         self.root, self._save = root, save
         self.place = dict(saved) if isinstance(saved, dict) else {}
         self._job: str | None = None
+        self.maximize_later = False
 
     def restore(self, default_size: tuple[int, int], min_size: tuple[int, int]) -> None:
         spot = place(self.place, monitors(self.root)) if self.place else None
@@ -109,9 +110,16 @@ class WindowMemory:
         else:
             x, y, w, h = spot
             self.root.geometry(f"{max(w, min_size[0])}x{max(h, min_size[1])}+{x}+{y}")
-            if self.place.get("maximized"):
-                self._maximize()
+            self.maximize_later = bool(self.place.get("maximized"))
+            if self.root.state() != "withdrawn":
+                self.shown()
         self.root.bind("<Configure>", self._moved, add="+")
+
+    def shown(self) -> None:
+        """The window is on the screen now (it may have started hidden in the tray)."""
+        if self.maximize_later:
+            self.maximize_later = False
+            self._maximize()
 
     def _maximize(self) -> None:
         self.root.update_idletasks()  # the window must exist first, or Windows only half-maximizes it

@@ -7,7 +7,6 @@ import sys
 
 
 def selftest() -> int:
-    import os
     from pathlib import Path
 
     # same as the GUI: a windowed .exe has no console, so print into a file next to the exe
@@ -25,48 +24,68 @@ def selftest() -> int:
             print(f"FAIL  {label}: {type(exc).__name__}: {exc}", file=out)
 
     check("gui", lambda: __import__("lol_matchup_checker.gui", fromlist=["App"]) and None)
-    check("scraper + scrapling stealth session",
-          lambda: __import__("lol_matchup_checker.scraper", fromlist=["UggScraper"]).AsyncStealthySession.__name__)
     check("u.gg data reader", lambda: __import__("lol_matchup_checker.ugg_data", fromlist=["UggData"]).UggData.__name__
           and __import__("curl_cffi").__version__)
     check("live champ select", lambda: __import__("lol_matchup_checker.live_gui", fromlist=["LiveScreen"]).LiveScreen.__name__
           and __import__("ssl").OPENSSL_VERSION)
+    check("builds", lambda: __import__("lol_matchup_checker.rune_gui", fromlist=["RuneView"]).RuneView.__name__
+          and __import__("lol_matchup_checker.ingame", fromlist=["GameWatcher"]).GameWatcher.__name__)
     check("updates", lambda: __import__("lol_matchup_checker.update_gui", fromlist=["Updates"]).Updates.__name__)
     check("excel (openpyxl)", lambda: __import__("openpyxl").__version__)
     check("icons (Pillow)", lambda: __import__("PIL").__version__)
+    check("badge letters", lambda: __import__("PIL.ImageFont", fromlist=["x"]).load_default(20).getlength("S") > 0 or 1 / 0)
 
-    def driver():
-        from lol_matchup_checker.browser import driver_download, driver_version, find_driver
-        folder = find_driver()
-        if folder:
-            return f"found in {folder}"
-        try:
-            info = driver_download()  # RuntimeError (= a real problem) if PyPI doesn't have this version
-        except (OSError, ValueError) as exc:
-            return f"not needed yet; couldn't check the download ({exc})"
-        return f"patchright {driver_version()}, downloaded if the browser fallback is needed ({info['size'] / 1e6:.0f} MB)"
-
-    check("browser driver", driver)
-    def browsers():
-        from lol_matchup_checker.browser import browser_installed, find_driver, use_shared_browser_folder
-        folder = use_shared_browser_folder()
-        state = "installed" if find_driver() and browser_installed() else "not installed; only downloaded if the browser fallback is needed"
-        return f"{folder} ({state})"
-
-    check("browser folder", browsers)
+    if sys.platform == "win32":
+        check("tray", lambda: __import__("pystray").Icon.__module__)
     check("window icon", lambda: __import__("lol_matchup_checker.gui", fromlist=["asset"]).asset("icon.png").exists() or 1 / 0)
-    url = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--selftest-browser=")), None)
-    if url:  # optional: actually start the browser and load a page (downloads the browser if missing)
-        def load_page():
-            import asyncio
-            from lol_matchup_checker.scraper import ScraperOptions, UggScraper
 
-            async def go():
-                async with UggScraper(ScraperOptions(workers=1, timeout_s=60), log=lambda m: print(m, file=out)) as s:
-                    page = await s._session.fetch(url, timeout=60_000)
-                    return f"status {page.status}, title {page.css('title::text').get()!r}"
-            return asyncio.run(go())
-        check("browser loads a page", load_page)
+    def online(label, fn):  # only for information: being offline isn't a broken build
+        try:
+            print(f"net   {label}: {fn()}", file=out)
+        except Exception as exc:
+            print(f"net   {label}: NOT READABLE ({type(exc).__name__}: {exc})", file=out)
+
+    def sources():
+        from lol_matchup_checker import builds, runes, ugg_data
+        from lol_matchup_checker.data import Lane
+
+        version = ugg_data._get_json(f"{ugg_data.DDRAGON}/api/versions.json")[0]
+        items = builds.Items(ugg_data._get_json(f"{ugg_data.DDRAGON}/cdn/{version}/data/en_US/item.json"))
+        patch = "_".join(version.split(".")[:2])
+
+        def pros():
+            games = builds.read_probuilds(ugg_data._get_bytes(builds.PROBUILDS + "Darius").decode("utf-8", "replace"), items, rune_list)
+            known, runes_known = sum(bool(g.versus) for g in games), sum(bool(g.keystone) for g in games)
+            return (f"{len(games)} Darius games ({known} with the opponent, {runes_known} with the keystone, "
+                    f"{len({g.player for g in games})} players), latest: " + ", ".join(i.name for i in items.finished(games[0].items)))
+
+        def players():
+            raw = ugg_data._get_json(f"{ugg_data.BASE}/overview/{patch}/ranked_solo_5x5/122/1.5.0.json")
+            o = builds.read_overview(raw, Lane.TOP, ugg_data.EMERALD_PLUS)
+            return f"{o.games} Darius games, core: " + ", ".join(i.name for i in items.finished(o.core))
+
+        def streamers():
+            found = runes.read_mid(ugg_data._get_bytes(f"{runes.MID}/champion/Darius").decode("utf-8", "replace"), rune_list, items)
+            his = runes.read_mid(ugg_data._get_bytes(f"{runes.MID}/streamer/raidergo/Darius").decode("utf-8", "replace"), rune_list, items)
+            return (f"{len(found.setups)} Darius setups, players: " + ", ".join(n for _s, n, _g in found.players)
+                    + "; RaiderGO: " + "; ".join(f"{s.games} games {rune_list.by_id[s.keystone].name}" for s in his.setups))
+        rune_list = runes.Runes(ugg_data._get_json(f"{ugg_data.DDRAGON}/cdn/{version}/data/en_US/runesReforged.json"))
+        online("ProBuilds.net", pros)
+        online("MID.GG", streamers)
+        def latest():
+            from lol_matchup_checker import deeplol
+
+            people = deeplol.People()
+            site = deeplol.DeepLol(ugg_data._get_json, people)
+            _puuid, who = site.summoner(deeplol.Account("EUW1", "EMPEROR AGURIN", "ROYAL"))
+            games = [g for g in site.latest(deeplol.Account("KR", "RaiderGO", "R1GO"), 122)["games"] if g["champion"] == 122]
+            last = ", ".join(i.name for i in items.finished(games[0]["items"])) if games else "none"
+            return f"{who}; RaiderGO: {len(games)} latest Darius games, last one: {last}; pros seen on the way: {len(people.known)}"
+        online("DeepLoL", latest)
+        online("u.gg builds", players)
+        return f"{sum(i.finished for i in items.by_id.values())} finished items, patch {version}"
+
+    online("Riot's item list", sources)
     print("ALL OK" if ok else "SOME CHECKS FAILED", file=out)
     if log_path:
         out.close()
@@ -74,9 +93,6 @@ def selftest() -> int:
 
 
 if __name__ == "__main__":
-    from lol_matchup_checker.browser import use_shared_browser_folder
-
-    use_shared_browser_folder()  # before anything starts the browser library
     if "--selftest" in sys.argv:
         sys.exit(selftest())
     from lol_matchup_checker.gui import main

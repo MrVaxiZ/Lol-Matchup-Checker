@@ -26,7 +26,12 @@ class Updates:
         self.card: tk.Frame | None = None
         self.state = "idle"  # idle, waiting (to be shown), offer, downloading, ready (to restart), error
         self.cancel = threading.Event()
-        app.root.after(CHECK_AFTER_MS, lambda: threading.Thread(target=self._check, daemon=True).start())
+        app.root.after(CHECK_AFTER_MS, self.check)
+
+    def check(self) -> None:
+        """Ask GitHub, unless there's already something on the screen or on its way."""
+        if self.state == "idle":
+            threading.Thread(target=self._check, daemon=True).start()
 
     def _check(self) -> None:  # in the background
         if updater.can_replace_itself():
@@ -63,8 +68,8 @@ class Updates:
             self._error(value)
 
     def busy(self) -> bool:
-        """Something more important is on the screen."""
-        return self.app.running or bool(self.app.live and (self.app.live.draft or self.app.live.phase == "ChampSelect"))
+        """Something more important is on the screen, or the window is hidden in the tray."""
+        return self.app.running or self.app.hidden or bool(self.app.live and (self.app.live.draft or self.app.live.phase == "ChampSelect"))
 
     def offer(self) -> None:
         if self.state in ("idle", "waiting") and self.release:
@@ -123,7 +128,7 @@ class Updates:
         except OSError:
             single.claim(0)
             return self._error(f"Version {self.release.version} is installed. Close the app and start it again to use it.")
-        self.app._on_close()
+        self.app.quit()
 
     def open_page(self) -> None:
         import webbrowser

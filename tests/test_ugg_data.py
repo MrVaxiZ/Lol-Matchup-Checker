@@ -1,18 +1,20 @@
 """u.gg data-file mode, tested against a real (trimmed) u.gg matchups file for Darius, patch 26.23.
 
-The expected numbers come from a real page-scraping run on 26 Nov; the file is from 28 Nov, so
+The expected numbers were read from u.gg's own pages on 26 Nov; the file is from 28 Nov, so
 u.gg had ~40% more games by then and win rates may differ by up to ~1 point.
 """
 
-import asyncio
 import json
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
 from lol_matchup_checker import cli, counters
+from lol_matchup_checker import ugg_data as ugg
 from lol_matchup_checker.data import Lane
-from lol_matchup_checker.ugg_data import (DataUnavailable, MatchupFile, NotFound, UggData, best_lane,
+from lol_matchup_checker.ugg_data import (DataUnavailable, MatchupFile, NotFound, Stopped, UggData, best_lane,
                                           lane_opponents, matchup_sheet)
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -95,64 +97,70 @@ def fake_fetch(available_patches=("16_23",), fail=False):
 
 def test_newest_patch_without_data_falls_back_to_previous():
     fetch = fake_fetch(available_patches=("16_23",))
-    data = UggData(fetch=fetch, log=lambda m: None)
-    asyncio.run(data.load())
-    asyncio.run(data.matchups("Darius"))
+    data = UggData(fetch=fetch)
+    data.load()
+    data.matchups(["Darius"])
     assert data.patch == "16_23" and data.patch_label == "26.23"
-    assert [u.split("/matchups/")[1].split("/")[0] for u in fetch.calls if "/matchups/" in u] == ["16_24", "16_23"]
+    assert [u.split("/matchups/")[1].split("/")[0] for u in fetch.calls if "/matchups/" in u][:2] == ["16_24", "16_23"]
+
+
+def test_known_champions_arent_downloaded_again():
+    fetch = fake_fetch()
+    UggData(None, NAMES, fetch=fetch).load()
+    assert not any(u.endswith("champion.json") for u in fetch.calls)
 
 
 def test_offline_raises_data_unavailable():
-    data = UggData(fetch=fake_fetch(fail=True))
     with pytest.raises(DataUnavailable):
-        asyncio.run(data.load())
+        UggData(fetch=fake_fetch(fail=True)).load()
 
 
-def test_gen_uses_data_files(tmp_path, monkeypatch, capsys):
-    import lol_matchup_checker.ugg_data as ugg
+def test_stop_doesnt_wait_for_downloads():
+    slow, stop = fake_fetch(), threading.Event()
+    data = UggData("26.23", NAMES, fetch=lambda url: (time.sleep(3), slow(url))[1], stop=stop)
+    threading.Timer(0.2, stop.set).start()
+    t0 = time.monotonic()
+    with pytest.raises(Stopped):
+        data.load()
+        data.matchups(["Darius", "Garen"])
+    assert time.monotonic() - t0 < 1.5
 
+
+def test_other_rank():
+    raw = {"12": {"17": RAW["12"]["17"], "5": {"1": [[[121, 10, 40]], "x"]}}}
+    assert MatchupFile("Darius", raw, NAMES, "5").rows[Lane.JG]["Kha'Zix"] == (10, 40)
+    assert not any(MatchupFile("Darius", raw, NAMES, "12").rows.values())  # nobody plays him in Iron: no error
+
+
+def test_gen(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(ugg, "_get_json", fake_fetch())
-    monkeypatch.setattr(ugg.UggData.__init__, "__defaults__", (None, print, None, ugg._get_json))
     collect = {}
     args = cli.build_parser().parse_args(["gen", "--lane", "jg", "--champs", "darius", "--out", str(tmp_path / "m.xlsx")])
-    assert asyncio.run(cli.cmd_gen(args, collect)) == 0
-    out = capsys.readouterr().out
-    assert "u.gg is showing data for patch 26.23." in out and "browser" not in out
+    assert cli.cmd_gen(args, collect) == 0
+    assert "u.gg is showing data for patch 26.23, Emerald+." in capsys.readouterr().out
     got = {(m.champ_playing, m.champ_against): m for m in collect["matchups"]}
     assert got[("Darius", "Kha'Zix")].matches == 585
     assert collect["patch"] == "26.23" and (tmp_path / "m.xlsx").exists()
 
 
-def test_counters_use_data_files(tmp_path, monkeypatch, capsys):
-    import lol_matchup_checker.ugg_data as ugg
-
-    monkeypatch.setattr(ugg.UggData.__init__, "__defaults__", (None, print, None, fake_fetch()))
+def test_counters(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ugg, "_get_json", fake_fetch())
     collect = {}
     args = counters.build_parser().parse_args(["darius", "--lane", "jg", "--out", str(tmp_path / "c.xlsx")])
-    assert asyncio.run(counters.run(args, collect)) == 0
+    assert counters.run(args, collect) == 0
     result = collect["results"][0]
     kz = next(m for m in result.matchups if m.champ_playing == "Kha'Zix")
     assert (kz.champ_against, kz.matches, kz.win_rate) == ("Darius", 585, 47.01)
     assert "Best counters vs Darius (jungle, patch 26.23)" in capsys.readouterr().out
 
 
-def test_counters_auto_lane_from_data(monkeypatch, capsys):
-    import lol_matchup_checker.ugg_data as ugg
-
-    monkeypatch.setattr(ugg.UggData.__init__, "__defaults__", (None, print, None, fake_fetch()))
-    args = counters.build_parser().parse_args(["darius", "--no-excel"])
-    assert asyncio.run(counters.run(args)) == 0
+def test_counters_auto_lane(monkeypatch, capsys):
+    monkeypatch.setattr(ugg, "_get_json", fake_fetch())
+    assert counters.main(["darius", "--no-excel"]) == 0
     assert "Darius is played top in" in capsys.readouterr().out
 
 
-def test_falls_back_to_scraping_when_data_unavailable(tmp_path, monkeypatch, capsys):
-    import lol_matchup_checker.ugg_data as ugg
-    from lol_matchup_checker import scraper
-    from test_counters import FakeScraper
-
-    monkeypatch.setattr(ugg.UggData.__init__, "__defaults__", (None, print, None, fake_fetch(fail=True)))
-    monkeypatch.setattr(scraper, "UggScraper", FakeScraper)
-    args = counters.build_parser().parse_args(["robal", "--no-excel"])
-    assert asyncio.run(counters.run(args)) == 0
-    out = capsys.readouterr().out
-    assert "Falling back to loading u.gg's pages in a browser" in out
+def test_offline_is_a_clear_message(monkeypatch, capsys):
+    monkeypatch.setattr(ugg, "_get_json", fake_fetch(fail=True))
+    assert counters.main(["robal", "--no-excel"]) == 1
+    assert "couldn't read u.gg's data" in capsys.readouterr().err

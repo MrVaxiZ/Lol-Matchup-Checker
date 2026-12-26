@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/MrVaxiZ/Lol-Matchup-Checker_v2/releases/latest/download/LoL-Matchup-Checker.exe"><b>⬇ Download for Windows</b></a>
+  <a href="https://github.com/MrVaxiZ/Lol-Matchup-Checker/releases/latest/download/LoL-Matchup-Checker.exe"><b>⬇ Download for Windows</b></a>
   &nbsp;·&nbsp; <a href="#-how-to-use">How to use</a>
   &nbsp;·&nbsp; <a href="#-ratings">Ratings</a>
   &nbsp;·&nbsp; <a href="#-faq">FAQ</a>
@@ -22,7 +22,7 @@
 
 **You only need one file.**
 
-1. Download **[LoL-Matchup-Checker.exe](https://github.com/MrVaxiZ/Lol-Matchup-Checker_v2/releases/latest/download/LoL-Matchup-Checker.exe)**.
+1. Download **[LoL-Matchup-Checker.exe](https://github.com/MrVaxiZ/Lol-Matchup-Checker/releases/latest/download/LoL-Matchup-Checker.exe)**.
 2. Double-click it.
 
 No Python and nothing else to install. A full matchup sheet takes seconds: the app reads u.gg's data directly.
@@ -38,7 +38,7 @@ No Python and nothing else to install. A full matchup sheet takes seconds: the a
 | **1. Pick a mode** | **Find counters**: who beats an enemy champion. **Matchup sheet**: your champions vs every laner. |
 | **2. Pick a lane** | Top, Jungle, Mid, ADC or Support. *Counters* also has **Auto** (the role the champion is played in most). |
 | **3. Pick champions** | Click the icons, or type to search (`j4`, `robal`, `ksante` work too) and press **Enter**. |
-| **4. Press START** | Watch the progress, the time left and the log. **Stop** cancels the run. |
+| **4. Press START** | Watch the progress and the log. **Stop** cancels the run. |
 | **5. Read the results** | Click a grade like **S** to highlight only those; click it again to show all. **Open Excel** opens the saved file. |
 
 ### ◉ Live champ select
@@ -53,9 +53,38 @@ your lane opponent locks in. You don't need to type anything.
   Darius is usually top, but if Aatrox already locked in, Darius is probably the jungler. It shows how sure it is.
   If you know better (say Aatrox is the one jungling), **click Aatrox** in the enemy team: everything switches to
   that matchup. Click him again to go back to the automatic guess.
+- **You pick first?** As long as your opponent isn't known, it shows the **safest pick right now**: how each of your
+  champions does on average against everyone you could still meet (often-picked opponents count more, banned and taken
+  ones don't count), and its worst matchup. It turns into the exact answer once your opponent locks in.
+- **Your rank:** the numbers come from games at your own rank, read from the League client. Pick another rank under
+  **⚙ Options**, or with the **Rank** button in the other two modes. Until your rank is known, it's Emerald+.
+- **Your games:** your own wins and losses with each champion in your last 100 games (normals and ranked).
+- **Team hints:** tells you if your team has no tank or hardly any magic or physical damage yet, and who in your pool
+  would add it. It's only a hint and doesn't change the order. You can turn it off under **⚙ Options**.
 - **Ban suggestion:** while you still have to ban, it suggests the champions your pool does worst against,
   counting how often each one is picked (a counter nobody plays isn't worth a ban). The first time, it asks
   whether to keep showing it. You can turn it on or off later under **⚙ Options**.
+- **Runes, after you lock in:** from then until the loading screen it shows the full rune page to take, laid out like in
+  League. It takes the keystone most pros use and the page usually played with it; other pages are next to it. When the game
+  starts loading you can't change runes anymore, so they make room for the item build.
+- **Build like one player:** pros build quite differently. Click **Like: all pros** (or **⚙ Options → Runes and builds
+  like…**) and pick a player who plays that champion a lot, say RaiderGO for Darius or Agurin for Elise. You get their runes
+  and their core items first; the rest still fits both teams. It's remembered for each champion. A red **S** marks
+  streamers, a blue **P** pros, and only players who have games on that champion are listed. **More players…** shows all of
+  them with team, server and number of games, and takes any Riot ID (`Name#TAG`), also a friend's. Their latest matches
+  are read from [DeepLoL](https://www.deeplol.gg): the runes, and the items in the order they bought them.
+  The list of players comes from DeepLoL, [MID.GG](https://mid.gg) and ProBuilds, and grows a little every day.
+- **Playing with a pro or streamer?** Once the game starts, their name and badge are shown under their champion.
+- **What to build, once the game starts:** the screen turns into a build for this game. It starts from what pros build on
+  your champion ([ProBuilds.net](https://probuilds.net)) and what players at your rank build (u.gg), and picks what fits
+  both teams: the enemies' damage, tanks, healing, shields and crit, and what your own team lacks. Items go with
+  runes: it uses the games played with the keystone you took. The reason is written under each item. It follows what everyone buys, and shows what to buy next with the gold you have. The first time, it
+  asks whether to keep showing it. Summoner's Rift only.
+- **Behind in lane?** If your lane opponent gets clearly ahead (about 700 gold, or two levels), the screen says by how much and
+  changes the next two items: ones that protect you from that opponent, and cheaper ones. Armor or magic resist parts are bought
+  first. They're still only items really built on your champion, and once you've caught up the usual build is back. The game
+  doesn't show the enemy's gold, so it's worked out from minions, kills, assists and items. The first time, it asks whether to
+  keep it; you can change that under **⚙ Options**.
 - **Banned or taken** champions in your pool are greyed out. Your current pick is highlighted.
 - **Best counters** lists anyone who beats your opponent; ★ marks the champions in your pool.
 - **Fast:** while you're in the lobby or in queue, it already loads u.gg's data for your role and pool, and
@@ -65,8 +94,17 @@ your lane opponent locks in. You don't need to type anything.
   suggestions, or **open this screen when the app starts** (also a checkbox on the home screen). When champ
   select starts, the app switches to this screen by itself.
 - Not sure what a number means? Hover the small **?** next to it.
-- It only **reads** champ select through the client's own local connection. It never clicks or types anything
+- It only **reads** champ select and the running game through League's own local connections (what the game shows is
+  what you see on the scoreboard). It never clicks or types anything
   in League.
+
+### Start with Windows and wait in the tray
+
+Tick **Start with Windows and wait in the tray** on the home screen (or under **⚙ Options**). The app then starts
+hidden next to the clock, and opens by itself when champ select starts. Closing the window only hides it; to really
+close it, right-click the icon and choose **Quit**. It hardly uses any CPU while it waits.
+
+### Good to know
 
 - **Remember my picks** keeps your champions and settings for next time.
 - The window opens where you left it: same monitor, position and size, maximized or not. If that monitor isn't
@@ -100,15 +138,16 @@ Matchups with few games (under 100 by default) are shown greyed out, because the
 ## ❓ FAQ
 
 <details>
-<summary><b>It says "Falling back to loading u.gg's pages in a browser"</b></summary>
+<summary><b>It says "couldn't read u.gg's data"</b></summary>
 
-The app normally reads u.gg's data files directly. If that fails (no internet, or u.gg changed something), it switches to the old, slower method: it loads u.gg's pages in a browser, which it downloads once (about 190 MB with its driver). That can get stuck at u.gg's Cloudflare check. If it does, tick **Show browser** (or **Use my Chrome**) and/or lower **Tabs** to 2, then try again.
+Check your internet connection and try again. If it keeps happening while u.gg itself works, u.gg probably changed
+its data files: look for a newer version of the app, or open an issue here on GitHub.
 </details>
 
 <details>
 <summary><b>How do I get fresh numbers?</b></summary>
 
-Every run downloads u.gg's latest data, so the numbers are always current. (In the slower browser mode, results are reused for 24 hours; untick **Use saved results** to load everything again.)
+Every run downloads u.gg's latest data, so the numbers are always current. Live champ select keeps a copy on disk and refreshes it every few hours.
 </details>
 
 <details>
@@ -117,10 +156,11 @@ Every run downloads u.gg's latest data, so the numbers are always current. (In t
 | What | Where |
 |---|---|
 | Excel files | `Documents\LoL Matchup Checker` |
-| Settings, saved results, champion icons, live data | `%LOCALAPPDATA%\lol-matchup-checker` |
-| Browser (only if the fallback is ever used) | `%LOCALAPPDATA%\ms-playwright`, and its driver next to the settings |
+| Settings, champion icons, live data | `%LOCALAPPDATA%\lol-matchup-checker` |
 
-To remove everything, delete the .exe and those folders.
+To remove everything, turn off **Start with Windows** first, then delete the .exe and those folders. Versions up to 2.1
+could download a browser to `%LOCALAPPDATA%\ms-playwright`. The app doesn't need it anymore, so you can delete that
+folder too (unless you use Playwright for something else).
 </details>
 
 <details>
@@ -136,7 +176,7 @@ environment variable `LMC_LEAGUE_DIR` to your League folder (the one with `Leagu
 <summary><b>The app starts slowly</b></summary>
 
 A one-file .exe unpacks itself on every start, and Windows Defender checks what it unpacks, so it takes a moment
-(most of all the first time). Newer versions are much lighter: if yours is over 50 MB, download the latest one.
+(most of all the first time). Newer versions are much lighter: if yours is over 20 MB, download the latest one.
 </details>
 
 <details>
@@ -155,10 +195,9 @@ By default, only champions picked in at least 0.5% of that lane's games are chec
 Needs Python 3.10+.
 
 ```bash
-git clone https://github.com/MrVaxiZ/Lol-Matchup-Checker_v2
-cd Lol-Matchup-Checker_v2
+git clone https://github.com/MrVaxiZ/Lol-Matchup-Checker
+cd Lol-Matchup-Checker
 pip install -r requirements.txt
-scrapling install          # optional: browser for the fallback mode
 ```
 
 Then double-click **`gui.cmd`**, or run `python -m lol_matchup_checker.gui`.
@@ -185,14 +224,10 @@ After `pip install -e .` the shortcuts `lol-matchup`, `lol-counters` and `lol-ma
 |---|---|---|
 | `--lane` | `top`, `jg`, `mid`, `adc`, `sup` (counters: optional, auto-detected) | |
 | `--patch 26.18` | Data for a specific patch | latest |
+| `--rank gold` | Whose games to count: `iron` ... `challenger`, `overall`, or `emerald_plus` and so on | `emerald_plus` |
 | `--min-pick-rate` | Only check opponents picked in at least this % of games | `0.5` |
-| `--workers` | *Browser method:* pages loaded in parallel; lower it if you get blocked | `4` |
-| `--scrape` | Use the old browser method instead of u.gg's data files | off |
-| `--no-cache` / `--cache-hours` | *Browser method:* ignore saved results / how long they stay fresh | `24` h |
-| `--show-browser` / `--real-chrome` | *Browser method:* help against Cloudflare | off |
 | `--out` | Excel file path | `Matchups.xlsx` / `Counters.xlsx` |
 | `--top` / `--min-matches` | *Counters:* how many to print / low-sample cutoff | `10` / `100` |
-| `--retries` / `--timeout` / `--debug` | Attempts per page / seconds per page / save failing pages to `./debug` | `3` / `60` / off |
 </details>
 
 <details>
@@ -208,10 +243,9 @@ The icon is drawn by `packaging/make_icon.py`. `"LoL Matchup Checker.exe" --self
 <details>
 <summary><b>How it works</b></summary>
 
-1. u.gg's website loads its numbers from JSON files on `stats2.u.gg`. There's one **matchups file per champion** per patch (about 3 MB), holding that champion's games against every opponent, for every region, rank and role. The app reads the world / Emerald+ part.
+1. u.gg's website loads its numbers from JSON files on `stats2.u.gg`. There's one **matchups file per champion** per patch (about 3 MB), holding that champion's games against every opponent, for every region, rank and role. The app reads the world part for your rank.
 2. A matchup sheet downloads one file per champion you play; a counter list downloads the enemy's file. Opponents below the pick-rate cutoff are left out, and *Auto* picks the role the champion plays most.
 3. Champion names come from Riot's Data Dragon. The files aren't documented: the format was decoded by checking it against numbers shown on u.gg's pages, and `tests/test_ugg_data.py` keeps that check.
-4. **Fallback:** if the files can't be read, the app opens u.gg's pages with [Scrapling](https://github.com/D4Vinci/Scrapling)'s stealth browser instead (one page per matchup, slower). Results from that mode are saved per patch and reused for 24 hours.
 </details>
 
 <details>
@@ -226,11 +260,13 @@ lol_matchup_checker/
 ├── updater.py    finds and installs new releases (update_gui.py: the pop-up)
 ├── cli.py        `gen` / `alias` commands (matchup sheet)
 ├── counters.py   counter finder
-├── ugg_data.py   u.gg data files (fast mode)
-├── scraper.py    u.gg page scraping (fallback): Scrapling, retries, Cloudflare
-├── parsing.py    reading u.gg pages
-├── cache.py      saved results
-├── browser.py    browser download for the fallback
+├── ugg_data.py   u.gg's data files
+├── builds.py     what to build: ProBuilds, u.gg's builds, fitting items to both teams (build_gui.py: the screen)
+├── runes.py      rune pages and single players' setups from MID.GG (rune_gui.py: the screen, pages.py: reading web pages)
+├── deeplol.py    pros and streamers and their latest matches (people_gui.py: the window to pick one)
+├── ingame.py     who has which items in the running game
+├── player.py     your rank, your results and the team hints
+├── tray.py       tray icon, start with Windows
 ├── excel.py      Excel export
 ├── models.py     ratings, champion names
 ├── data.py       lanes, aliases, URLs, patches

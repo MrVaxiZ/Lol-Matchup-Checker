@@ -1,0 +1,122 @@
+"""What's happening in the running game: who plays what, and what everyone has bought.
+
+Read from the "Live Client Data API" that the game itself offers on this PC while you play (and only
+then), https://127.0.0.1:2999. It shows what you can see on the scoreboard, nothing more.
+"""
+
+from __future__ import annotations
+
+import http.client
+import os
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from .data import Lane
+from .lcu import Credentials, Http
+from .live import position_lane
+
+PATH = "/liveclientdata/allgamedata"
+EVERY_SECONDS = 2.0
+SUMMONERS_RIFT = 11
+
+
+@dataclass
+class GamePlayer:
+    champion: str  # Riot's id for it in lower case, e.g. "monkeyking"
+    lane: Lane | None
+    items: list[int]
+    me: bool = False
+    keystone: int = 0
+    riot_id: str = ""
+    level: int = 0
+    earned: int = 0  # gold from minions, kills and assists, roughly (the game only shows your own gold)
+
+
+@dataclass
+class Game:
+    allies: list[GamePlayer]  # you included
+    enemies: list[GamePlayer]
+    gold: int
+    seconds: float
+
+    @property
+    def me(self) -> GamePlayer | None:
+        return next((p for p in self.allies if p.me), None)
+
+    @property
+    def opponent(self) -> GamePlayer | None:
+        """Whoever has your role in the other team."""
+        me = self.me
+        return next((p for p in self.enemies if p.lane == me.lane), None) if me and me.lane else None
+
+
+def _earned(scores) -> int:
+    s = scores if isinstance(scores, dict) else {}
+    return round(21 * float(s.get("creepScore") or 0) + 300 * int(s.get("kills") or 0) + 100 * int(s.get("assists") or 0))
+
+
+def read_game(raw) -> Game | None:
+    """None if it's not a game on Summoner's Rift, or you're not playing in it (spectating)."""
+    try:
+        info, active = raw["gameData"], raw["activePlayer"]
+        if int(info.get("mapNumber", 0)) != SUMMONERS_RIFT:
+            return None
+        ids = {active.get("riotId"), active.get("summonerName")} - {None, ""}
+        players = []
+        for p in raw["allPlayers"]:
+            champion = str(p.get("rawChampionName") or "").rsplit("displayname_", 1)[-1] or str(p.get("championName", ""))
+            items = [int(i["itemID"]) for i in sorted(p.get("items") or [], key=lambda i: i.get("slot", 0))
+                     for _ in range(max(1, int(i.get("count", 1))) if int(i.get("count", 1)) <= 3 else 1)]
+            players.append((p.get("team"), GamePlayer(champion.lower(), position_lane(p.get("position")), items,
+                                                      bool(ids & {p.get("riotId"), p.get("summonerName")}),
+                                                      int(((p.get("runes") or {}).get("keystone") or {}).get("id") or 0),
+                                                      "" if p.get("isBot") else str(p.get("riotId") or ""),
+                                                      int(p.get("level") or 0), _earned(p.get("scores")))))
+        team = next(t for t, p in players if p.me)
+        return Game([p for t, p in players if t == team], [p for t, p in players if t != team],
+                    int(active.get("currentGold") or 0), float(info.get("gameTime") or 0))
+    except (KeyError, TypeError, ValueError, StopIteration, AttributeError):
+        return None
+
+
+class GameWatcher:
+    """While a game runs, calls on_game(Game) from its own thread every time something was bought or
+    your gold changed noticeably, and on_game(None) when the game is over."""
+
+    def __init__(self, on_game: Callable[[Game | None], None], port: int | None = None, protocol: str = "https"):
+        self.on_game = on_game
+        port = port or int(os.environ.get("LMC_GAME_PORT") or 2999)
+        self.creds = Credentials(port, "", os.environ.get("LMC_GAME_PROTOCOL") or protocol)
+        self._stop: threading.Event | None = None
+
+    def start(self) -> None:
+        if self._stop is None:
+            self._stop = threading.Event()
+            threading.Thread(target=self._run, args=(self._stop,), daemon=True, name="game").start()
+
+    def stop(self) -> None:
+        if self._stop:
+            self._stop.set()
+            self._stop = None
+
+    def _run(self, stop: threading.Event) -> None:
+        http_, last = Http(self.creds, timeout=3.0), None
+        try:
+            while not stop.is_set():
+                try:
+                    game = read_game(http_.get(PATH))
+                except (OSError, ValueError, http.client.HTTPException):  # still loading, or just ended
+                    game = None
+                if game and not stop.is_set():
+                    # gold comes in all the time: only every 50 matters
+                    lane = [(p.level, p.earned // 100) for p in (game.me, game.opponent) if p]
+                    seen = ([(p.champion, p.lane, p.items) for p in game.allies + game.enemies], lane, game.gold // 50, game.seconds < 90)
+                    if seen != last:
+                        last = seen
+                        self.on_game(game)
+                stop.wait(EVERY_SECONDS)
+        finally:
+            http_.close()
+            if last is not None:
+                self.on_game(None)
