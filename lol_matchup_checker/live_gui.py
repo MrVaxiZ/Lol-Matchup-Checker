@@ -8,22 +8,27 @@ of time (live.LiveData), so the screen only does lookups in memory when it matte
 from __future__ import annotations
 
 import queue
+import threading
 import time
 import tkinter as tk
+from dataclasses import dataclass
 
 from .data import CHAMP_ALIASES, Lane, champion_slug
 from .live import Answer, Draft, LiveData, lobby_lane, parse_session
-from .lcu import Watcher
+from .lcu import Http, Watcher
 from .gui import C, FlatButton, WakingQueue
+from .options_gui import OptionsWindow
 from .player import team_gaps
 from .builds import Behind, Build, BuildData, Fighter, Situation, is_behind
 from .deeplol import SERVERS
 from .ingame import Game, GameWatcher
 from .build_gui import BuildView
 from .rune_gui import RuneState, RuneView
+from .rune_page import Full, put
+from .runes import Advice, Setup
 from .sheet import Button, Frame, Label, Node, Other, Sheet, paints
 
-LANE_LABELS = {Lane.TOP: "TOP", Lane.JG: "JUNGLE", Lane.MID: "MID", Lane.ADC: "ADC", Lane.SUP: "SUPPORT"}
+LANE_LABELS = {Lane.TOP: "Top", Lane.JG: "Jungle", Lane.MID: "Mid", Lane.ADC: "ADC", Lane.SUP: "Support"}
 GUI_LANE_KEYS = {"top": Lane.TOP, "jg": Lane.JG, "mid": Lane.MID, "adc": Lane.ADC, "sup": Lane.SUP}
 LANE_NOUNS = {Lane.TOP: "top laner", Lane.JG: "jungler", Lane.MID: "mid laner", Lane.ADC: "ADC", Lane.SUP: "support"}
 PHASES = {"Lobby": "in the lobby", "Matchmaking": "in queue", "ReadyCheck": "match found", "ChampSelect": "in champ select",
@@ -48,11 +53,15 @@ HELP = {
              "depends on both teams: their damage, tanks, healing, shields and crit, and what your own team lacks. "
              "The later the item, the more the teams decide.\n\nIt follows what everyone buys during the game. "
              "The yellow lines say why an item fits this game.",
+    "damage": "Worked out from what the enemy champions usually do and what they buy. Some can go either way, like Kai'Sa: "
+              "as soon as it's clear which way, the bar moves and it says so below.\n\nSomeone who's ahead counts more, "
+              "supports and tanks less.",
     "behind": "Compared with whoever plays your role on the other team. The game doesn't show the enemy's gold, so it's worked out "
               "from minions, kills, assists and items.\n\nThe next two items are then cheaper ones and ones that protect you "
               "from this opponent, still only what's really built on your champion. Once you've caught up, it's the usual build again.",
     "runes": "The page the chosen player uses most, or with \"all pros\" the keystone most pros take, filled in with the most "
-             "played page that has it. Gold frame = take this one.\n\nItems go with runes: the build you get during the game "
+             "played page that has it. The ones lit up are the ones to take.\n\nImporting makes a page called \"LMC\" in League "
+             "and only ever replaces that one, never your own pages without asking.\n\nItems go with runes: the build you get during the game "
              "is made for the keystone you really took.",
     "roles": "Champ select doesn't show the enemy's roles, so they're guessed from what each champion is usually "
              "played as. Two enemies can't share a lane: if Aatrox is top, Darius is probably the jungler.\n\n"
@@ -69,7 +78,11 @@ class HelpTip:
         self.screen, self.text = screen, HELP[key]
         size = screen.px(15)
         self.w = tk.Canvas(parent, width=size, height=size, bg=bg, highlightthickness=0, cursor="hand2")
-        self.w.create_oval(1, 1, size - 1, size - 1, fill=C["line"], outline=C["muted"])
+        self.w.disc = screen.app.icons.disc(size)  # kept here: tkinter forgets pictures nobody holds on to
+        if self.w.disc:
+            self.w.create_image(0, 0, image=self.w.disc, anchor="nw")
+        else:
+            self.w.create_oval(1, 1, size - 1, size - 1, fill=C["card"], outline=C["muted"])
         self.w.create_text(size / 2, size / 2 + 0.5, text="?", fill=C["text"], font=(screen.f["small"][0], 7, "bold"))
         self.tip: tk.Toplevel | None = None
         self.w.bind("<Enter>", lambda e: self.show())
@@ -98,6 +111,18 @@ class HelpTip:
         if self.tip:
             self.tip.destroy()
             self.tip = None
+
+
+@dataclass
+class Import:
+    """How far a rune page is on its way into the League client."""
+    state: str = ""  # "", "busy", "done", "full" (all pages in use), "failed"
+    runes: tuple[int, ...] = ()  # which page it is
+    replace: tuple[int, str] | None = None  # "full": the one of your pages that would have to go
+
+
+def _champions(team: list[Fighter]) -> tuple[int, ...]:
+    return tuple(sorted(f.champ["key"] for f in team))
 
 
 class LiveState:
@@ -134,9 +159,13 @@ class LiveState:
         self.behind_tips = tk.BooleanVar(value=bool(live.get("behind_tips", True)))
         self.behind_asked = bool(live.get("behind_asked"))
         self.was_behind = False  # the lane opponent was ahead a moment ago
+        self.their_damage: tuple | None = None  # (enemies, (share of physical damage, who builds what)) as shown
         self.build_asked = bool(live.get("build_asked", False))
         self.rune_tips = tk.BooleanVar(value=bool(live.get("rune_tips", True)))
         self.rune_asked = bool(live.get("rune_asked", False))
+        self.rune_import = tk.BooleanVar(value=bool(live.get("rune_import", False)))  # by itself, after you lock in
+        self.importing = Import()
+        self.imported_for: tuple | None = None  # (champion, chosen player, role) of the page that was imported by itself
         self.region = str(live.get("region") or "EUW")
         self.typed: list[list[str]] = [list(p) for p in live.get("typed") or []]  # players you typed in: [key, name]
         self.like: dict[str, list[str]] = dict(live.get("like") or {})  # champion -> the player to build like: [key, name]
@@ -152,7 +181,7 @@ class LiveState:
                                      "team_tips": self.team_tips.get(), "build_tips": self.build_tips.get(),
                                      "build_asked": self.build_asked, "behind_tips": self.behind_tips.get(),
                                      "behind_asked": self.behind_asked, "rune_tips": self.rune_tips.get(),
-                                     "rune_asked": self.rune_asked, "like": self.like, "region": self.region,
+                                     "rune_asked": self.rune_asked, "rune_import": self.rune_import.get(), "like": self.like, "region": self.region,
                                      "typed": self.typed})
 
     def pool(self, lane: Lane) -> list[str]:
@@ -272,10 +301,14 @@ class LiveState:
         self.builds.prefetch(cid, self.like_for(cid))
 
     def rune_state(self) -> RuneState | None:
+        """What the rune cards show."""
+        return self.runes_now() if self.rune_tips.get() else None
+
+    def runes_now(self) -> RuneState | None:
         """The runes to take, from the moment you lock in until the game starts loading. (Right before that, the
         client already drops champ select: then it's still the last one.)"""
         d = self.draft or self.last_draft
-        if self.phase != "ChampSelect" or not self.rune_tips.get() or not self.data or not (d and d.me and d.me.locked):
+        if self.phase != "ChampSelect" or not self.data or not (d and d.me and d.me.locked):
             return None
         champ = self.builds.champions.get(d.me.champion)
         if not champ:
@@ -285,6 +318,42 @@ class LiveState:
         advice = self.builds.advice(cid, d.my_lane or self.lane()[0], like)
         loading = not self.builds.ready(cid, like[0]) and not self.builds.gave_up(cid, like[0])
         return RuneState(champ, advice or ("loading" if loading else "failed"))
+
+    def import_runes(self, champ: dict, page: Setup, replace: int | None = None) -> None:
+        """Make it the page in the League client. In the background; "import" comes back as an event."""
+        creds, runes = self.watcher.creds, self.builds.runes
+        if not self.watcher.connected or not creds or self.importing.state == "busy":
+            return
+        self.importing = Import("busy", page.perks)
+        trees = tuple(dict.fromkeys(runes.by_id[i].tree for i in page.runes))
+
+        def work() -> None:
+            http_ = Http(creds)
+            done = Import("done", page.perks)
+            try:
+                put(http_, champ["name"], trees, list(page.perks), replace)
+            except Full as e:
+                done.state, done.replace = "full", e.page
+            except Exception:  # noqa: BLE001 - whatever it is, it's not in the client
+                done.state = "failed"
+            finally:
+                http_.close()
+            self.q.put(("import", done, 0.0))
+        threading.Thread(target=work, daemon=True, name="import runes").start()
+
+    def import_by_itself(self) -> None:
+        """If you want that. Once for a champion, role and chosen player, so it never undoes what you change by hand."""
+        d = self.draft
+        if not (self.rune_import.get() and self.phase == "ChampSelect" and d and d.me and d.me.locked and self.watcher.connected):
+            return
+        what = (d.me.champion, self.like_for(d.me.champion)[0], d.my_lane)
+        if what == self.imported_for or self.importing.state == "busy":
+            return
+        state = self.runes_now()
+        if state and isinstance(state.advice, Advice):
+            self.imported_for = what
+            if self.importing.state != "done" or self.importing.runes != state.advice.page.perks:  # else you just did it
+                self.import_runes(state.champ, state.advice.page)
 
     def situation(self) -> Situation | None:
         """Both teams in the running game. While it loads, the teams from champ select."""
@@ -302,8 +371,9 @@ class LiveState:
                 return [Fighter(known[p.champion], p.items, p.lane, self.builds.tags.get(p.riot_id.lower(), ("", "")))
                         for p in players if not p.me and p.champion in known]
 
+            enemies = team(game.enemies)
             return Situation(Fighter(me, game.me.items), game.me.lane or lane or self.lane()[0], team(game.allies),
-                             team(game.enemies), game.gold, game.seconds, game.me.keystone, self.behind(game))
+                             enemies, game.gold, game.seconds, game.me.keystone, self.behind(game), self.shown_damage(enemies))
         if draft and draft.me and draft.me.champion in self.builds.champions:
             by_key = self.builds.champions
             return Situation(Fighter(by_key[draft.me.champion]), lane or self.lane()[0],
@@ -323,8 +393,24 @@ class LiveState:
         cid = s.me.champ["key"]
         self.prefetch_builds(cid)
         like = self.like_for(cid)
-        return self.builds.suggest(s, like) or (
-            "failed" if self.builds.gave_up(cid, like[0]) else "loading")
+        build = self.builds.suggest(s, like)
+        if build and s.gold is not None:
+            self.their_damage = _champions(s.enemies), (build.teams.physical, build.teams.ways)
+        return build or ("failed" if self.builds.gave_up(cid, like[0]) else "loading")
+
+    def option_changed(self, var: tk.BooleanVar) -> None:
+        """Switched by hand: no need to ask about it any more."""
+        for tips, asked in ((self.ban_tips, "ban_asked"), (self.build_tips, "build_asked"), (self.behind_tips, "behind_asked"),
+                            (self.rune_tips, "rune_asked")):
+            if var is tips:
+                setattr(self, asked, True)
+        self.app.root.attributes("-topmost", self.on_top.get())
+        self.save()
+        self.import_by_itself()
+
+    def shown_damage(self, enemies: list[Fighter]) -> tuple | None:
+        """The enemies' damage as it's on the screen, if they're still the same enemies."""
+        return self.their_damage[1] if self.their_damage and self.their_damage[0] == _champions(enemies) else None
 
     def enemy(self) -> tuple[str | None, float, list[tuple[str, float]]]:
         lane, _ = self.lane()
@@ -362,6 +448,8 @@ class LiveState:
         if kind == "status":
             self.status = data
         elif kind == "phase":
+            if data == "ChampSelect" != self.phase:
+                self.importing, self.imported_for = Import(), None
             self.phase = data or "None"
             if self.phase == "Lobby":
                 self.app.refresh_if_old()
@@ -380,9 +468,12 @@ class LiveState:
                 return False
             self.lobby_lane = lane
             self.prefetch()
+        elif kind == "import":
+            self.importing = data
         elif kind == "game":
             self.game = data if self.phase in IN_GAME else None
-            self.was_behind = self.was_behind and self.game is not None
+            if not self.game:
+                self.was_behind, self.their_damage = False, None
             if self.game and self.builds and self.build_tips.get():
                 self.builds.look_up([p.riot_id for p in self.game.allies + self.game.enemies if p.riot_id and not p.me],
                                     SERVERS.get(self.region, self.region))
@@ -425,6 +516,8 @@ class LiveState:
                     if kind == "session":
                         at = t
         except queue.Empty:
+            if changed:
+                self.import_by_itself()
             return changed, at
 
     def stop(self) -> None:
@@ -450,94 +543,132 @@ class LiveScreen:
     # ---- layout
 
     def build(self) -> None:
+        """Everything keeps its place from champ select to the end of the game: your team over what you should do,
+        the enemy team over what that's based on."""
         app, C, px, f = self.app, self.C, self.px, self.f
         app._clear()
-        bar = app._top_bar("Live champ select", self.leave)
+        bar = app._top_bar("Live", self.leave)
+        self.title_lbl = bar.title
         self.status_lbl = tk.Label(bar, text="", font=f["body"], bg=C["panel"], fg=C["muted"])
-        self.status_lbl.pack(side="left", padx=px(16))
-        opts = FlatButton(bar, "⚙  Options", None, bg=C["panel"], font=f["btn"], padx=px(12), pady=px(6))
-        opts._command = lambda: self.options_menu(opts).tk_popup(opts.winfo_rootx(), opts.winfo_rooty() + opts.winfo_height())
-        opts.pack(side="right", padx=px(10))
+        self.status_lbl.pack(side="left", padx=px(12))
+        FlatButton(bar, "⚙  Options", lambda: OptionsWindow(app), bg=C["panel"], font=f["btn"], padx=px(12), pady=px(6)).pack(
+            side="right", padx=px(10))
+
+        self.timing_lbl, self.data_lbl = app.foot_left, app.foot_right
 
         body = tk.Frame(app.screen, bg=C["bg"])
-        body.pack(fill="both", expand=True, padx=px(18), pady=(px(10), 0))
+        body.pack(fill="both", expand=True, padx=px(16), pady=(px(12), 0))
+        body.grid_columnconfigure(0, weight=1, uniform="half")
+        body.grid_columnconfigure(1, weight=1, uniform="half")
+        body.grid_rowconfigure(2, weight=1)
         self.body = body
 
-        # role + pool
-        row = tk.Frame(body, bg=C["bg"])
-        row.pack(fill="x")
-        tk.Label(row, text="ROLE", font=f["small"], fg=C["muted"], bg=C["bg"]).pack(side="left", padx=(0, px(8)))
+        # your role and pool, only there while they still matter
+        self.setup = tk.Frame(body, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["line"])
+        self.setup_shown = False
+        grid = tk.Frame(self.setup, bg=C["panel"])
+        grid.pack(fill="x", padx=px(14), pady=px(10))
+        grid.grid_columnconfigure(1, weight=1)
+        for r, text in enumerate(("Role", "Pool")):
+            tk.Label(grid, text=text, font=f["small"], fg=C["muted"], bg=C["panel"]).grid(row=r, column=0, sticky="w", padx=(0, px(14)), pady=(px(8) * r, 0))
+        row = tk.Frame(grid, bg=C["panel"])
+        row.grid(row=0, column=1, sticky="w")
         self.lane_btns: dict[Lane, object] = {}
         for lane, label in LANE_LABELS.items():
-            b = FlatButton(row, label, lambda l=lane: self.pick_lane(l), font=f["btn"], padx=px(14), pady=px(6))
-            b.pack(side="left", padx=(0, px(5)))
+            b = FlatButton(row, label, lambda l=lane: self.pick_lane(l), font=f["btn"], padx=px(14), pady=px(5))
+            b.pack(side="left", padx=(0, px(4)))
             self.lane_btns[lane] = b
-        self.lane_src = tk.Label(row, text="", font=f["small"], fg=C["muted"], bg=C["bg"])
+        self.lane_src = tk.Label(row, text="", font=f["small"], fg=C["muted"], bg=C["panel"])
         self.lane_src.pack(side="left", padx=px(8))
-        self.data_lbl = tk.Label(row, text="", font=f["small"], fg=C["muted"], bg=C["bg"])
-        self.data_lbl.pack(side="right")
-
-        prow = tk.Frame(body, bg=C["bg"])
-        prow.pack(fill="x", pady=(px(10), 0))
-        self.pool_title = tk.Label(prow, text="", font=f["small"], fg=C["muted"], bg=C["bg"])
-        self.pool_title.pack(side="left", padx=(0, px(8)))
-        self.pool_strip = Sheet(tk.Frame(prow, bg=C["bg"]))
+        row = tk.Frame(grid, bg=C["panel"])
+        row.grid(row=1, column=1, columnspan=2, sticky="w", pady=(px(8), 0))
+        self.pool_strip = Sheet(tk.Frame(row, bg=C["panel"]))
         self.pool_strip.widget.pack(side="left")
-        self.pool_var = tk.StringVar()
-        self.pool_hint = tk.StringVar()
-        self._entry(prow, self.pool_var, self.pool_hint, "+ add a champion", self.add_to_pool, width=16)
+        self.pool_var, self.pool_hint = tk.StringVar(), tk.StringVar()
+        self._entry(row, self.pool_var, self.pool_hint, "+ add a champion", self.add_to_pool, width=16)
+        row = tk.Frame(grid, bg=C["panel"])
+        row.grid(row=0, column=2, sticky="e")
+        self.enemy_var, self.enemy_hint = tk.StringVar(), tk.StringVar()
+        self._entry(row, self.enemy_var, self.enemy_hint, "try an opponent", self.set_manual_enemy, width=16, side="right")
 
-        erow = tk.Frame(prow, bg=C["bg"])
-        erow.pack(side="right")
-        tk.Label(erow, text="TRY AN ENEMY", font=f["small"], fg=C["muted"], bg=C["bg"]).pack(side="left")
-        self.enemy_var = tk.StringVar()
-        self.enemy_hint = tk.StringVar()
-        self._entry(erow, self.enemy_var, self.enemy_hint, "type a name, Enter", self.set_manual_enemy, width=16)
+        self.teams = Sheet(tk.Frame(body, bg=C["bg"]))  # two cards, see _team_cards
+        self.left = Sheet(tk.Frame(body, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["line"]))
+        side = self.side = tk.Frame(body, bg=C["bg"])
+        self.ban_box = Sheet(tk.Frame(side, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["gold_dim"],
+                                      highlightcolor=C["gold_dim"]))
+        self.right = Sheet(tk.Frame(side, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["line"]))
+        self.right.widget.pack(fill="both", expand=True)
+        self.split: bool | None = None
+        self.room, self.narrow = 12, False  # lines of the counter list that fit; little width: leave out what matters least
+        self.right.widget.bind("<Configure>", self._resized)
+        self._halves(True)
 
-        # teams
-        self.teams = Sheet(tk.Frame(body, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["line"]))
-        self.teams.widget.pack(fill="x", pady=(px(12), 0))
+    def _halves(self, split: bool) -> None:
+        """Two cards side by side, or only the left one while there's nothing to say on the right."""
+        if split == self.split:
+            return
+        self.split, gap = split, self.px(5)
+        self.left.widget.grid(row=2, column=0, columnspan=1 if split else 2, sticky="nsew" if split else "new", padx=(0, gap if split else 0))
+        if split:
+            self.side.grid(row=2, column=1, sticky="nsew", padx=(gap, 0))
+        else:
+            self.side.grid_remove()
 
-        # ban suggestion (only while you still have to ban)
-        self.ban_box = Sheet(tk.Frame(body, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["gold_dim"]))
+    def _resized(self, event) -> None:
+        room = max(1, (event.height - self.px(92)) // self.px(34))
+        narrow = event.width < self.px(500)
+        old = [self.sig.pop("counters", None)] if room != self.room else []
+        if narrow != self.narrow:
+            old += [self.sig.pop(part, None) for part in ("results", "counters", "header")]
+        self.room, self.narrow = room, narrow
+        if any(old) or "runes" in self.sig:
+            self.app.root.after_idle(lambda: self.app.live_screen is self and self.redraw())
 
-        # results
-        cols = tk.Frame(body, bg=C["bg"])
-        self.cols = cols
-        cols.pack(fill="both", expand=True, pady=(px(12), 0))
-        cols.grid_columnconfigure(0, weight=1, uniform="c")
-        cols.grid_columnconfigure(1, weight=1, uniform="c")
-        cols.grid_rowconfigure(0, weight=1)
-        self.left = Sheet(tk.Frame(cols, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["line"]))
-        self.left.widget.grid(row=0, column=0, sticky="nsew", padx=(0, px(6)))
-        self.right = Sheet(tk.Frame(cols, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["line"]))
-        self.right.widget.grid(row=0, column=1, sticky="nsew", padx=(px(6), 0))
+    def _show_setup(self, on: bool) -> None:
+        if on != self.setup_shown:
+            self.setup_shown = on
+            if on:
+                self.setup.grid(row=0, column=0, columnspan=2, sticky="we", pady=(0, self.px(10)))
+            else:
+                self.setup.grid_remove()
 
-    def options_menu(self, button) -> tk.Menu:
-        app, s = self.app, self.s
-        for old in button.winfo_children():
-            old.destroy()
-        menu = app.menu(button)
-        menu.add_cascade(label=f"Numbers from: {app.rank_text()}", menu=app.rank_menu(menu, self.redraw))
-        likes = app.menu(menu)
-        for name in s.pool(s.lane()[0]):
-            champ = next((c for c in app.champions if c["name"] == name), None)
-            if champ and s.builds:
-                likes.add_cascade(label=f"{name}: {s.like_for(champ['key'])[1] or 'all pros'}", menu=self.like_menu(likes, champ))
-        menu.add_cascade(label="Runes and builds like…", menu=likes, state="normal" if likes.index("end") is not None else "disabled")
-        menu.add_separator()
-        for label, var in (("Bring the window to the front when your opponent locks in", s.pop_up),
-                           ("Always on top", s.on_top), ("Ban suggestions", s.ban_tips), ("Team hints", s.team_tips),
-                           ("Rune suggestions after you lock in", s.rune_tips), ("Build suggestions during the game", s.build_tips),
-                           ("Change the build when you're behind", s.behind_tips)):
-            menu.add_checkbutton(label=label, variable=var, command=lambda v=var: self.options_changed(v))
-        menu.add_separator()
-        menu.add_checkbutton(label="Open this screen when the app starts", variable=app.start_live,
-                             command=app.save_start_screen)
-        menu.add_checkbutton(label=app.tray_text(), variable=app.in_tray, command=app.tray_changed)
-        return menu
+    def _team_cards(self) -> tuple[Node, Node]:
+        """The two cards at the top, exactly as wide as the ones below them."""
+        C, px, teams = self.C, self.px, self.teams
+        cards = []
+        for side in (0, 1):
+            card = Frame(teams, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["line"])
+            card.grid(row=0, column=side, sticky="nsew", padx=(px(5), 0) if side else (0, px(5)))
+            cards.append(card)
+        for side in (0, 1):
+            teams.widget.grid_columnconfigure(side, weight=1, uniform="half")
+        teams.widget.grid(row=1, column=0, columnspan=2, sticky="we", pady=(0, px(10)))
+        return cards[0], cards[1]
 
-    def like_menu(self, parent, champ: dict) -> tk.Menu:
+    def _team_head(self, card: Node, title: str, color: str) -> Node:
+        head = Frame(card, bg=self.C["panel"])
+        head.pack(fill="x", padx=self.px(14), pady=(self.px(8), 0))
+        Label(head, text=title, font=self.f["btn"], fg=self.C[color], bg=self.C["panel"]).pack(side="left")
+        return head
+
+    def _team_strip(self, card: Node) -> Node:
+        """Five places of the same width."""
+        strip = Frame(card, bg=self.C["panel"])
+        strip.pack(fill="x", padx=self.px(8), pady=(self.px(6), self.px(8)))
+        for n in range(5):
+            strip.grid_columnconfigure(n, weight=1, uniform="five")
+        return strip
+
+    def _player(self, strip: Node, n: int, name: str | None, border: str, title: str, title_color: str) -> Node:
+        """One of the five: the portrait and the name. Returns the cell, for the line below."""
+        cell = Frame(strip, bg=self.C["panel"])
+        cell.grid(row=0, column=n, sticky="n")
+        self._icon_tile(cell, name, self.px(42), self.C[border], self.C["panel"]).pack()
+        Label(cell, text=title if len(title) <= 13 else title[:12] + "…", font=self.f["small"], fg=self.C[title_color],
+              bg=self.C["panel"]).pack(pady=(self.px(2), 0))
+        return cell
+
+    def like_menu(self, parent, champ: dict, changed=lambda: None) -> tk.Menu:
         """All pros, or one of the players who play this champion a lot."""
         s, cid = self.s, champ["key"]
         for old in parent.winfo_children() if isinstance(parent, FlatButton) else ():
@@ -551,6 +682,7 @@ class LiveScreen:
         def pick() -> None:
             s.set_like(cid, var.get(), names.get(var.get(), s.like_for(cid)[1]))
             self.redraw()
+            changed()
 
         def add(label: str, key: str, status: str) -> None:
             menu.add_radiobutton(label="   " + label, variable=var, value=key, command=pick,
@@ -564,27 +696,28 @@ class LiveScreen:
         for p in players[:15]:  # only who plays this champion
             add(f"{p.shown}   ·   {p.games:,} game{'s' if p.games > 1 else ''}", p.key, p.status)
         menu.add_separator()
-        menu.add_command(label="More players…", command=lambda: self.pick_player(champ))
+        menu.add_command(label="More players…", command=lambda: self.pick_player(champ, changed))
         return menu
 
-    def pick_player(self, champ: dict) -> None:
+    def pick_player(self, champ: dict, changed=lambda: None) -> None:
         from .people_gui import PlayerPicker
 
         def picked(key: str, name: str) -> None:
             self.s.set_like(champ["key"], key, name)
             if self.app.live_screen is self:
                 self.redraw()
+            changed()
         self.picker = PlayerPicker(self.app, champ, self.s.builds, self.s.region, picked)
 
-    def _entry(self, parent, var, hint_var, placeholder, on_enter, width) -> None:
+    def _entry(self, parent, var, hint_var, placeholder, on_enter, width, side="left") -> None:
         C, px, f = self.C, self.px, self.f
         box = tk.Frame(parent, bg=C["card"], highlightthickness=px(1), highlightbackground=C["line"], highlightcolor=C["gold"])
-        box.pack(side="left", padx=(px(6), 0))
+        box.pack(side=side, padx=(px(6), 0) if side == "left" else 0)
         e = tk.Entry(box, textvariable=var, bg=C["card"], fg=C["text"], insertbackground=C["text"], relief="flat",
                      font=f["body"], width=width, highlightthickness=0)
         e.pack(side="left", ipady=px(4), padx=px(6))
-        hint = tk.Label(parent, textvariable=hint_var, font=f["small"], fg=C["gold"], bg=C["bg"])
-        hint.pack(side="left", padx=px(6))
+        hint = tk.Label(parent, textvariable=hint_var, font=f["small"], fg=C["gold"], bg=parent.cget("bg"))
+        hint.pack(side=side, padx=px(6))
         e.insert(0, placeholder)
         e.configure(fg=C["muted"])
 
@@ -617,19 +750,6 @@ class LiveScreen:
 
     def leave(self) -> None:
         self.app.show_home()
-
-    def options_changed(self, which=None) -> None:
-        self.app.root.attributes("-topmost", self.s.on_top.get())
-        if which is self.s.ban_tips:
-            self.s.ban_asked = True  # chosen by hand: no need to ask
-        if which is self.s.build_tips:
-            self.s.build_asked = True
-        if which is self.s.behind_tips:
-            self.s.behind_asked = True
-        if which is self.s.rune_tips:
-            self.s.rune_asked = True
-        self.s.save()
-        self.redraw()
 
     def keep_runes(self, keep: bool) -> None:
         self.s.rune_asked = True
@@ -706,7 +826,7 @@ class LiveScreen:
         if self.app.live_screen is not self or not self._warm:
             return
         for name in self._warm[:8]:
-            for size in (28, 34, 40):
+            for size in (26, 28, 30, 34, 42):
                 self.app.icons.get(name, self.px(size))
         del self._warm[:8]
         self.app.root.after(5, self.warm_icons)
@@ -736,27 +856,29 @@ class LiveScreen:
                 for part in ("results", "teams", "counters", "bans", "runes"):
                     self.sig.pop(part, None)  # they're drawn over now
                 self.paint_bans(lane, [])
-                self.build_view.paint_teams(state, situation)
+                self._halves(True)
+                self.build_view.paint_teams(situation)
                 self.build_view.paint_build(state, situation)
                 self.build_view.paint_why(state, situation)
-            self.redraw_header(lane, source)
+            self.redraw_header(lane, source, "In game")
             return
         self.sig.pop("build", None)
         ans = s.answer()
         enemy = ans.enemy if ans else None
         d = s.data
+        hints = s.team_hints()
         res_key = (lane, enemy, round(ans.enemy_chance, 2) if ans else 0, tuple(ans.candidates[:2]) if ans else (),
                    tuple((r.champion, r.win_rate, r.unavailable, r.usual) for r in ans.picks) if ans else (),
                    tuple((r.champion, r.win_rate, r.unavailable, r.worst) for r in ans.safest) if ans else (), id(s.record),
                    bool(s.draft and s.draft.me and s.draft.me.locked), s.data and s.data.rank,
-                   tuple(ans.missing) if ans else (), ans.my_pick if ans else None, bool(d and d.ranking), bool(s.draft))
+                   tuple(ans.missing) if ans else (), ans.my_pick if ans else None, bool(d and d.ranking), bool(s.draft), str(hints), s.status)
         cnt_key = (lane, enemy, tuple((r.champion, r.unavailable, r.usual) for r in ans.counters) if ans else (),
                    ans.counters_loading if ans else False)
-        hints = s.team_hints()
-        draft_key = None if not s.draft else (str(hints), tuple((p.champion, p.intent, p.locked, p.lane) for p in s.draft.allies + s.draft.enemies),
+        draft_key = None if not s.draft else (tuple((p.champion, p.intent, p.locked, p.lane) for p in s.draft.allies + s.draft.enemies),
                                                enemy, s.chosen_enemy, bool(d and d.ranking))
         new_enemy = bool(enemy and enemy != s.shown_enemy and at)
         runes = s.rune_state()
+        self._halves(bool(s.draft or enemy))
         if runes:
             if self._changed("runes", self.rune_view.key(runes, ans)):
                 self.sig.pop("results", None)
@@ -766,21 +888,17 @@ class LiveScreen:
         else:
             self.sig.pop("runes", None)
             if self._changed("results", res_key):
-                self.paint_picks(lane, ans)
+                self.paint_picks(lane, ans, hints)
         if self._changed("teams", draft_key):
             if new_enemy:  # your best pick goes up first; the team strip follows right after
-                self.app.root.after(1, lambda a=ans: self.paint_teams(a, hints))
+                self.app.root.after(1, lambda a=ans: self.paint_teams(a))
             else:
-                self.paint_teams(ans, hints)
+                self.paint_teams(ans)
         if new_enemy:
             self.app.root.update_idletasks()  # count until it's really on screen
             ms = (time.perf_counter() - at) * 1000
             why = f"{enemy} locked in" if from_client else "your click"
-            s.last_timing = (f"⚡ on screen {ms:.0f} ms after {why}  ·  lookup {ans.compute_ms:.2f} ms, "
-                             "nothing downloaded" if not ans.missing and ans.picks
-                             else f"{enemy}: {ms:.0f} ms (some data was still loading)")
-            if not runes:
-                self.timing_lbl.configure(text=s.last_timing)
+            s.last_timing = f"⚡ {ms:.0f} ms after {why}" if not ans.missing and ans.picks else ""
             if s.draft and s.pop_up.get() and from_client and not self.app.hidden:  # hidden: you closed it to the tray
                 self.pop_up()
         if enemy != s.shown_enemy:
@@ -793,16 +911,19 @@ class LiveScreen:
         bans = ans.bans if ans else []
         if self._changed("bans", (tuple((b.champion, b.threat) for b in bans), s.ban_asked)):
             self.paint_bans(lane, bans)
-        self.redraw_header(lane, source)
+        self.redraw_header(lane, source, "Runes" if runes else "Champ select" if s.draft else "Live")
 
-    def redraw_header(self, lane: Lane, source: str) -> None:
+    def redraw_header(self, lane: Lane, source: str, stage: str) -> None:
+        self._show_setup(stage in ("Champ select", "Live"))
         s, d = self.s, self.s.data
         loaded = frozenset(d.files) if d else frozenset()
         pool = tuple(s.pool(lane))
         head_key = (s.status, s.phase, s.lobby_lane, lane, source, pool, loaded & frozenset(pool), d and d.patch_label,
-                    len(d.failed) if d else 0, d is None, self.app.rank_text())
+                    len(d.failed) if d else 0, d is None, self.app.rank_text(), stage, s.last_timing)
         if self._changed("header", head_key):
-            self.paint_header(lane, source)
+            self.title_lbl.configure(text=stage)
+            self.timing_lbl.configure(text=s.last_timing if stage == "Champ select" else "")
+            self.paint_header(lane, source, stage)
 
     def pop_up(self) -> None:
         root = self.app.root
@@ -812,12 +933,12 @@ class LiveScreen:
         if not self.s.on_top.get():
             root.after(400, lambda: root.attributes("-topmost", False))
 
-    def paint_header(self, lane: Lane, source: str) -> None:
+    def paint_header(self, lane: Lane, source: str, stage: str) -> None:
         C, s = self.C, self.s
         if s.status == "waiting":
-            text, color = "○  League client not running: start it, this screen connects by itself", C["muted"]
+            text, color = "○  waiting for the League client", C["muted"]
         elif s.status.startswith("connected"):
-            text, color = "●  League: " + PHASES.get(s.phase, s.phase), C["green"]
+            text, color = "●  " + (PHASES.get(s.phase, s.phase) if stage == "Live" else "connected"), C["green"]
             if s.phase == "Lobby" and s.lobby_lane:
                 text += f", queued {LANE_LABELS[s.lobby_lane].lower()}"
         else:
@@ -835,17 +956,18 @@ class LiveScreen:
         else:
             pool = s.pool(lane)
             ready = sum(1 for n in pool if n in d.files)
-            parts = [f"u.gg patch {d.patch_label}", self.app.rank_text(), f"pool ready {ready}/{len(pool)}" if pool else "no pool yet"]
+            parts = [f"u.gg {d.patch_label}", self.app.rank_text(), *([f"loading {ready}/{len(pool)}"] if ready < len(pool) else [])]
             if d.failed:
                 parts.append(f"⚠ {len(d.failed)} download(s) failed")
             self.data_lbl.configure(text="  ·  ".join(parts), fg=C["yellow"] if d.failed else C["muted"])
-        self.pool_title.configure(text=f"YOUR {LANE_LABELS[lane]} POOL")
         self.paint_pool(lane)
 
     @paints("pool_strip")
     def paint_pool(self, lane: Lane) -> None:
         C, s, d = self.C, self.s, self.s.data
-        for name in s.pool(lane):
+        pool = s.pool(lane)
+        short = len(pool) > (5 if self.narrow else 8)  # only the pictures, or there'd be no room to add one
+        for name in pool:
             chip = Frame(self.pool_strip, bg=C["card"], cursor="hand2")
             chip.pack(side="left", padx=(0, self.px(6)))
             parts = []
@@ -853,7 +975,7 @@ class LiveScreen:
             if photo:
                 parts.append(Label(chip, image=photo, bg=C["card"]))
             ok = d and name in d.files
-            parts.append(Label(chip, text=f"{name}  ✕", fg=C["text"] if ok else C["muted"], bg=C["card"], font=self.f["body"]))
+            parts.append(Label(chip, text="✕" if short and photo else f"{name}  ✕", fg=C["text"] if ok else C["muted"], bg=C["card"], font=self.f["body"]))
             for p in parts:
                 p.pack(side="left", padx=(self.px(4), 0), pady=self.px(2))
             for w in (chip, *parts):
@@ -867,67 +989,47 @@ class LiveScreen:
         return holder
 
     @paints("teams")
-    def paint_teams(self, ans: Answer | None, hints: list[tuple[str, list[str]]]) -> None:
+    def paint_teams(self, ans: Answer | None) -> None:
         C, px, f, s = self.C, self.px, self.f, self.s
         d = s.draft
         if not d:
-            Label(self.teams, text="Teams show up here during champ select. Everything for your role is loaded "
-                                      "in advance, so the answer appears the moment your opponent locks in.",
-                     font=f["body"], fg=C["muted"], bg=C["panel"]).pack(padx=px(12), pady=px(14))
+            self.teams.widget.grid_remove()
             return
-        size = px(40)
         enemy = ans.enemy if ans else None
         chances = s.data.lane_chances(d.enemy_ids) if s.data else {}
-        for side, (title, players) in enumerate((("YOUR TEAM", d.allies), ("ENEMY TEAM", d.enemies))):
-            col = Frame(self.teams, bg=C["panel"])
-            col.pack(side="left", fill="x", expand=True, anchor="n", padx=px(10), pady=px(8))
-            head = Frame(col, bg=C["panel"])
-            head.pack(anchor="w")
-            Label(head, text=title, font=f["small"], fg=C["red"] if side else C["teal"], bg=C["panel"]).pack(side="left")
-            if side and d.enemy_ids:
-                self.help_mark(head, "roles").pack(side="left", padx=(px(5), 0))
-                Label(head, text="  click to change" if not s.chosen_enemy else "  click again to undo",
-                         font=f["small"], fg=C["muted"], bg=C["panel"]).pack(side="left")
-            strip = Frame(col, bg=C["panel"])
-            strip.pack(anchor="w", pady=(px(4), 0))
-            for p in players:
-                cid = p.champion or p.intent
-                name = s.name(cid) if cid else None
-                cell = Frame(strip, bg=C["panel"])
-                cell.pack(side="left", padx=(0, px(10)))
-                if side == 0:
-                    top = LANE_LABELS.get(p.lane, "?") if p.lane else "—"
-                    hi = p.me
-                    sub = ("YOU" if p.me else top)
-                    note = name or "picking…"  # grey until locked in
-                else:
-                    lanes = chances.get(p.champion) or {}
-                    best = max(lanes, key=lanes.get) if lanes else None
-                    hi = bool(name and name == enemy)
-                    sub = (f"{LANE_LABELS[best].lower()} {round(100 * lanes[best])}%" if best else "not picked")
-                    if hi and s.chosen_enemy:
-                        sub = "chosen by you"
-                    note = name or ""
-                border = C["gold"] if hi else C["panel"]
-                self._icon_tile(cell, name, size, border, C["panel"]).pack()
-                Label(cell, text=sub, font=f["small"], fg=C["gold"] if hi else C["muted"], bg=C["panel"]).pack()
-                Label(cell, text=note if len(note) <= 13 else note[:12] + "…", font=f["small"],
-                         fg=C["text"] if p.locked or (side and name) else C["muted"], bg=C["panel"]).pack()
-                if side and name:  # enemies are clickable: "that one is my laner"
-                    for w in [cell, *cell.children, *cell.children[0].children]:
-                        w.configure(cursor="hand2")
-                        w.bind("<Button-1>", lambda e, n=name: self.choose_enemy(n))
-            if side == 0 and hints:
-                line = Frame(col, bg=C["panel"])
-                line.pack(anchor="w", pady=(px(4), 0))
-                text = "Your team has " + " and ".join(gap for gap, _who in hints) + " yet"
-                Label(line, text=text, font=f["small"], fg=C["yellow"], bg=C["panel"]).pack(side="left")
-                who = list(dict.fromkeys(n for _gap, names in hints for n in names
-                                         if all(n in other for _g, other in hints))) or hints[0][1]
-                if who:
-                    Label(line, text="  ·  you could add it with " + ", ".join(who[:3]), font=f["small"],
-                             fg=C["muted"], bg=C["panel"]).pack(side="left")
-                self.help_mark(line, "team").pack(side="left", padx=px(5))
+        ours, theirs = self._team_cards()
+
+        def below(cell: Node, text: str, color: str) -> None:
+            Label(cell, text=text, font=f["small"], fg=C[color], bg=C["panel"]).pack()
+
+        self._team_head(ours, "Your team", "teal")
+        strip = self._team_strip(ours)
+        order = list(LANE_LABELS)
+        for n, p in enumerate(sorted(d.allies, key=lambda p: order.index(p.lane) if p.lane in order else 9)[:5]):
+            cid = p.champion or p.intent
+            name = s.name(cid) if cid else None
+            cell = self._player(strip, n, name, "gold" if p.me else "panel", name or "picking…", "text" if p.locked else "muted")
+            below(cell, "you" if p.me else LANE_LABELS.get(p.lane, ""), "gold" if p.me else "muted")
+
+        head = self._team_head(theirs, "Enemy team", "red")
+        if d.enemy_ids:
+            self.help_mark(head, "roles").pack(side="right")
+            Label(head, text="click again to undo" if s.chosen_enemy else "click your opponent if the guess is wrong",
+                  font=f["small"], fg=C["muted"], bg=C["panel"]).pack(side="right", padx=(0, px(6)))
+        strip = self._team_strip(theirs)
+        for n, p in enumerate(d.enemies[:5]):
+            name = s.name(p.champion) if p.champion else None
+            lanes = chances.get(p.champion) or {}
+            best = max(lanes, key=lanes.get) if lanes else None
+            hi = bool(name and name == enemy)
+            cell = self._player(strip, n, name, "gold" if hi else "panel", name or "", "text" if name else "muted")
+            sure = best and lanes[best] >= 0.9
+            below(cell, "your pick" if hi and s.chosen_enemy else "" if not best else LANE_LABELS[best] if sure else
+                  f"{LANE_LABELS[best]}? {round(100 * lanes[best])}%", "gold" if hi else "muted")
+            if name:  # enemies are clickable: "that one is my laner"
+                for w in [cell, *cell.children, *cell.children[0].children]:
+                    w.configure(cursor="hand2")
+                    w.bind("<Button-1>", lambda e, n=name: self.choose_enemy(n))
 
     @paints("ban_box")
     def paint_bans(self, lane: Lane, bans) -> None:
@@ -936,33 +1038,29 @@ class LiveScreen:
         if not bans:
             box.widget.pack_forget()
             return
-        box.widget.pack(fill="x", pady=(px(10), 0), before=self.cols)
-        row = Frame(box, bg=C["panel"])
-        row.pack(fill="x", padx=px(12), pady=px(8))
-        Label(row, text="BAN SUGGESTION", font=f["small"], fg=C["gold"], bg=C["panel"]).pack(side="left")
-        self.help_mark(row, "ban").pack(side="left", padx=(px(5), px(14)))
+        box.widget.pack(fill="x", pady=(0, px(10)), before=self.right.widget)
+        self._card_head(box, "Ban", "what your pool struggles with most", help_key="ban")
         for i, b in enumerate(bans):
-            cell = Frame(row, bg=C["panel"])
-            cell.pack(side="left", padx=(0, px(22)))
-            self._icon_tile(cell, b.champion, px(34 if i == 0 else 26), C["gold"] if i == 0 else C["panel"], C["panel"]).pack(side="left")
-            txt = Frame(cell, bg=C["panel"])
-            txt.pack(side="left", padx=(px(8), 0))
-            Label(txt, text=b.champion, font=f["h2"] if i == 0 else f["body"], fg=C["text"] if i == 0 else C["muted"],
-                     bg=C["panel"]).pack(anchor="w")
+            line = Frame(box, bg=C["panel"])
+            line.pack(fill="x", padx=px(12), pady=(0, px(8)))
+            self._icon_tile(line, b.champion, px(30), C["gold"] if i == 0 else C["panel"], C["panel"]).pack(side="left", padx=(0, px(8)))
+            Label(line, text=b.champion, font=f["h2"], fg=C["gold"] if i == 0 else C["text"], bg=C["panel"]).pack(side="left")
             mine, wr = b.worst
-            Label(txt, text=f"{mine} only {wr:.1f}% vs it  ·  in {b.pick_rate:.0f}% of games" if i == 0
-                     else f"{mine} {wr:.1f}%", font=f["small"], fg=C["muted"], bg=C["panel"]).pack(anchor="w")
+            Label(line, text=f"{mine} wins only {wr:.0f}%  ·  in {b.pick_rate:.0f}% of games", font=f["small"], fg=C["muted"],
+                  bg=C["panel"]).pack(side="right")
         if not self.s.ban_asked:
-            ask = Frame(box, bg=C["card"])
-            ask.pack(fill="x")
-            Label(ask, text="This is a ban suggestion, based on your pool. Keep it?", font=f["body"], fg=C["text"],
-                     bg=C["card"]).pack(side="left", padx=px(12), pady=px(6))
-            Button(ask, "Keep it", lambda: self.keep_bans(True), bg=C["gold"], fg="#10151a", hover="#e0c48a",
-                       font=f["btn"], padx=px(12), pady=px(3)).pack(side="left", padx=(px(4), px(6)))
-            Button(ask, "Never show it again", lambda: self.keep_bans(False), bg=C["card"], fg=C["muted"],
-                       hover=C["hover"], font=f["body"], padx=px(10), pady=px(3)).pack(side="left")
-            Label(ask, text="(you can turn it back on under ⚙ Options)", font=f["small"], fg=C["muted"],
-                     bg=C["card"]).pack(side="left", padx=px(8))
+            self.ask(box, "This is a ban suggestion.", self.keep_bans)
+
+    def ask(self, box, what: str, answer) -> None:
+        """The same line at the bottom of every new kind of suggestion, until it's answered."""
+        C, px, f = self.C, self.px, self.f
+        line = Frame(box, bg=C["card"])
+        line.pack(side="bottom", fill="x")
+        Button(line, "Never show it again", lambda: answer(False), bg=C["card"], fg=C["muted"], hover=C["hover"], font=f["small"],
+               padx=px(10), pady=px(3)).pack(side="right", padx=(0, px(8)))
+        Button(line, "Keep it", lambda: answer(True), bg=C["gold"], fg="#10151a", hover="#e0c48a", font=f["cell"],
+               padx=px(12), pady=px(3)).pack(side="right", padx=px(4))
+        Label(line, text=what, font=f["small"], fg=C["text"], bg=C["card"]).pack(side="left", padx=(px(14), 0), pady=px(8))
 
     def help_mark(self, parent, key: str) -> Node:
         bg = parent.cget("bg")
@@ -976,7 +1074,7 @@ class LiveScreen:
                    border: str = "red") -> Node:
         C, px, f = self.C, self.px, self.f
         head = Frame(parent, bg=C["panel"])
-        head.pack(fill="x", padx=px(12), pady=(px(10), px(4)))
+        head.pack(fill="x", padx=px(12), pady=(px(10), px(6)))
         if icon:
             self._icon_tile(head, icon, px(34), C[border], C["panel"]).pack(side="left", padx=(0, px(10)))
         txt = Frame(head, bg=C["panel"])
@@ -989,78 +1087,97 @@ class LiveScreen:
             self.help_mark(subrow, help_key).pack(side="left", padx=px(5))
         return head
 
+    def _say(self, parent, text: str, color: str = "muted") -> None:
+        Label(parent, text=text, font=self.f["body"], fg=self.C[color], bg=self.C["panel"], wraplength=self.px(500),
+              justify="left").pack(anchor="w", padx=self.px(14), pady=self.px(4))
+
     @paints("left")
-    def paint_picks(self, lane: Lane, ans: Answer | None) -> None:
-        C, px, f, s = self.C, self.px, self.f, self.s
-        lane_word = LANE_LABELS[lane].lower()
-        noun = LANE_NOUNS[lane]
+    def paint_picks(self, lane: Lane, ans: Answer | None, hints: list[tuple[str, list[str]]]) -> None:
+        s, noun, box = self.s, LANE_NOUNS[lane], self.left
+        self._team_hint(hints)
         if ans and ans.safest and not ans.enemy:
             locked = bool(s.draft and s.draft.me and s.draft.me.locked)
-            self._card_head(self.left, f"Waiting for the enemy {noun}…" if locked else "Safest pick right now",
-                            f"the enemy {noun} isn't known yet: average win rate against who it could be", help_key="safest")
-            self._safe_rows(self.left, ans.safest, ans.my_pick)
-            self._timing_line()
+            self._card_head(box, f"Waiting for the enemy {noun}…" if locked else "Safest pick right now",
+                            f"on average, as long as the enemy {noun} isn't known", help_key="safest")
+            self._safe_rows(box, ans.safest, ans.my_pick)
             return
-        if not ans or not ans.enemy:
-            waiting = (f"Waiting for the enemy {noun} to lock in…" if s.draft else
-                       "Your best pick shows up here")
-            sub = ("nobody picked so far looks like their " + noun +
-                   (" (closest: " + ", ".join(f"{n} {round(100 * c)}%" for n, c in ans.candidates[:2]) + ")" if ans and ans.candidates else "")
-                   if s.draft and s.draft.enemy_ids else
-                   "from your pool, best first, as soon as your lane opponent is known")
-            self._card_head(self.left, waiting, sub)
-            pool = s.pool(lane)
-            if not pool:
-                Label(self.left, text=f"Add the champions you play {lane_word} above (Enter adds the first match).",
-                         font=f["body"], fg=C["yellow"], bg=C["panel"]).pack(anchor="w", padx=px(14), pady=px(8))
-            elif s.data:
-                ready = [n for n in pool if n in s.data.files]
-                text = (f"✓ Ready: u.gg data for your {lane_word} pool is loaded, so the answer "
-                        "needs no download when it matters." if len(ready) == len(pool) and s.data.ranking
-                        else f"Loading u.gg data for your {lane_word} pool ({len(ready)}/{len(pool)})…")
-                Label(self.left, text=text, font=f["body"], fg=C["green"] if len(ready) == len(pool) else C["muted"],
-                         bg=C["panel"], wraplength=px(500), justify="left").pack(anchor="w", padx=px(14), pady=px(10))
-            self._timing_line()
+        if ans and ans.enemy:
+            chance = ("  ·  opponent chosen by you" if s.draft and s.chosen_enemy else
+                      "" if ans.enemy_chance >= 0.9 else f"  ·  {round(100 * ans.enemy_chance)}% sure it's the {noun}")
+            self._card_head(box, f"Your best pick vs {ans.enemy}", f"your win rate against it, best first{chance}", ans.enemy, help_key="order")
+            self._rows(box, ans.picks, my_pick=ans.my_pick, usual_help=True)
+            if ans.missing:
+                self._say(box, "Still loading: " + ", ".join(ans.missing), "yellow")
+            elif not ans.picks:
+                self._say(box, f"Add the champions you play {LANE_LABELS[lane].lower()} above.", "yellow")
             return
-        chance = ("  ·  chosen by you" if s.draft and s.chosen_enemy else
-                  "" if ans.enemy_chance >= 0.999 else f"  ·  {round(100 * ans.enemy_chance)}% sure it's the {noun}")
-        self._card_head(self.left, f"Your best pick vs {ans.enemy}",
-                        f"your win rate  ·  best first{chance}",
-                        ans.enemy, help_key="order")
-        self._rows(self.left, ans.picks, my_pick=ans.my_pick, usual_help=True)
-        if ans.missing:
-            Label(self.left, text="still loading: " + ", ".join(ans.missing), font=f["small"], fg=C["yellow"],
-                     bg=C["panel"]).pack(anchor="w", padx=px(14))
-        if not ans.picks and not ans.missing:
-            Label(self.left, text=f"Add the champions you play {lane_word} above.", font=f["body"], fg=C["yellow"],
-                     bg=C["panel"]).pack(anchor="w", padx=px(14), pady=px(8))
-        self._timing_line()
+        pool = s.pool(lane)
+        ready = [n for n in pool if s.data and n in s.data.files]
+        if s.draft:
+            self._card_head(box, f"Waiting for the enemy {noun}…", "nobody they picked so far looks like one" if s.draft.enemy_ids else
+                            "your best pick shows up here")
+        else:
+            self._card_head(box, "Ready for champ select" if ready and len(ready) == len(pool) else "Before champ select",
+                            "this screen follows League by itself")
+        if not pool:
+            self._say(box, f"Add the champions you play {LANE_LABELS[lane].lower()} above. Enter adds the first match.", "yellow")
+        elif len(ready) < len(pool) or not s.data.ranking:
+            self._say(box, f"Loading win rates for your pool ({len(ready)} of {len(pool)})…")
+        elif not s.draft:
+            self._say(box, f"✓  Win rates for all {len(pool)} champions in your pool are loaded" if len(pool) > 1 else "✓  Win rates are loaded", "green")
+            if s.status.startswith("connected"):
+                self._say(box, "✓  Connected to League", "green")
+            else:
+                self._say(box, "○  Start League: this screen connects by itself")
+            self._say(box, "Want to look something up now? Type a champion into \"try an opponent\".")
+        Frame(box, bg=self.C["panel"], height=self.px(8)).pack()
 
-    def _timing_line(self) -> None:
-        self.timing_lbl = Label(self.left, text=self.s.last_timing, font=self.f["small"], fg=self.C["gold"],
-                                   bg=self.C["panel"], anchor="w")
-        self.timing_lbl.pack(side="bottom", fill="x", padx=self.px(14), pady=(0, self.px(8)))
+    def _team_hint(self, hints: list[tuple[str, list[str]]]) -> None:
+        """The last line of your picks: what your team is still missing."""
+        if not hints:
+            return
+        C, px, f = self.C, self.px, self.f
+        line = Frame(self.left, bg=C["panel"])
+        line.pack(side="bottom", fill="x", padx=px(14), pady=(0, px(10)))
+        Label(line, text="Your team has " + " and ".join(gap for gap, _who in hints) + " yet.", font=f["small"], fg=C["yellow"],
+              bg=C["panel"]).pack(side="left")
+        who = list(dict.fromkeys(n for _gap, names in hints for n in names
+                                 if all(n in other for _g, other in hints))) or hints[0][1]
+        if who:
+            Label(line, text=" or ".join(", ".join(who[:3]).rsplit(", ", 1)) + " would help", font=f["small"], fg=C["muted"], bg=C["panel"]).pack(side="left")
+        self.help_mark(line, "team").pack(side="left", padx=px(6))
 
     @paints("right")
     def paint_counters(self, lane: Lane, ans: Answer | None) -> None:
         C, px, f = self.C, self.px, self.f
         if not ans or not ans.enemy:
-            self._card_head(self.right, "Best counters", "anyone, best first: shows up with your opponent")
+            middle = Frame(self.right, bg=C["panel"])
+            middle.pack(expand=True)
+            self._icon_tile(middle, None, px(42), C["line"], C["panel"]).pack()
+            Label(middle, text="The best counters show up here as soon as your opponent is known", font=f["small"], fg=C["muted"],
+                  bg=C["panel"], wraplength=px(260)).pack(pady=(px(10), 0))
             return
         self._card_head(self.right, f"Best counters vs {ans.enemy}", "their win rate against it  ·  ★ = in your pool")
         if ans.counters_loading:
             Label(self.right, text="loading…", font=f["body"], fg=C["muted"], bg=C["panel"]).pack(anchor="w", padx=px(14))
-        self._rows(self.right, ans.counters)
+        self._rows(self.right, ans.counters[:self.room])
 
-    def _name_cell(self, grid, row: int, name: str, unavailable: str, mine: bool) -> None:
+    def _first(self, grid, row: int, columns: int) -> str:
+        """A band behind the best one. Returns its color, for what's on it."""
+        band = Frame(grid, bg=self.C["card"])
+        band.grid(row=row, column=0, columnspan=columns, sticky="nsew")
+        band.behind = True
+        return self.C["card"]
+
+    def _name_cell(self, grid, row: int, name: str, unavailable: str, mine: bool, bg: str) -> None:
         C, f = self.C, self.f
-        cell = Frame(grid, bg=C["panel"])
+        cell = Frame(grid, bg=bg)
         cell.grid(row=row, column=2, sticky="we", padx=self.px(5))
         color = C["gold"] if mine else C["muted"] if unavailable else C["text"]
-        Label(cell, text=name, font=f["h2"], fg=color, bg=C["panel"]).pack(side="left")
+        Label(cell, text=name, font=f["h2"], fg=color, bg=bg).pack(side="left")
         note = unavailable or ("← you" if mine else "")
         if note:
-            Label(cell, text=note, font=f["small"], fg=C["gold"] if mine else C["muted"], bg=C["panel"]).pack(side="left", padx=self.px(4))
+            Label(cell, text=note, font=f["small"], fg=C["gold"] if mine else C["muted"], bg=bg).pack(side="left", padx=self.px(4))
 
     def _rows(self, parent, rows, my_pick: str | None = None, usual_help: bool = False) -> None:
         C, px, f, app = self.C, self.px, self.f, self.app
@@ -1069,7 +1186,7 @@ class LiveScreen:
         if not rows:
             return
         yours = parent is self.left and any(self.s.your_games(r.champion) for r in rows)
-        for col, label in enumerate(("", "", "Champion", "Win rate", "vs usual", "Games", "Your games" if yours else "", "")):
+        for col, label in enumerate(("", "", "Champion", "Win rate", "vs usual", "" if self.narrow else "Games", "Your games" if yours else "", "")):
             cell = Frame(grid, bg=C["panel"])
             cell.grid(row=0, column=col, sticky="e" if col in (3, 4, 5, 6) else "w", padx=px(5))
             if col == 4 and usual_help:
@@ -1081,26 +1198,26 @@ class LiveScreen:
             dim = bool(row.unavailable)
             if not dim:
                 n += 1
-            r = i
+            r, gold = i, not dim and n <= 1
+            bg = self._first(grid, r, 8) if gold else C["panel"]
             fg = C["muted"] if dim else C["text"]
-            gold = not dim and n <= 1
             mine = row.champion == my_pick
-            Label(grid, text="" if dim else str(n), font=f["h2"], fg=C["gold"] if gold else C["muted"], bg=C["panel"]).grid(row=r, column=0, sticky="e", padx=px(5), pady=px(2))
-            photo = app.icons.get(row.champion, px(28), grey=dim)
-            Label(grid, image=photo, bg=C["panel"]).grid(row=r, column=1, padx=px(3)) if photo else None
+            Label(grid, text="" if dim else str(n), font=f["h2"], fg=C["gold"] if gold else C["muted"], bg=bg).grid(row=r, column=0, sticky="e", padx=px(5), pady=px(3))
+            photo = app.icons.get(row.champion, px(30), grey=dim)
+            Label(grid, image=photo, bg=bg).grid(row=r, column=1, padx=px(3)) if photo else None
             name = row.champion + (" ★" if row.in_pool and parent is self.right else "")
-            self._name_cell(grid, r, name, row.unavailable, mine)
-            Label(grid, text=f"{row.win_rate:.2f}%", font=f["h2"], fg=fg, bg=C["panel"]).grid(row=r, column=3, sticky="e", padx=px(5))
+            self._name_cell(grid, r, name, row.unavailable, mine, bg)
+            Label(grid, text=f"{row.win_rate:.2f}%", font=f["h2"], fg=fg, bg=bg).grid(row=r, column=3, sticky="e", padx=px(5))
             vs = row.vs_usual
             Label(grid, text="" if vs is None else f"{vs:+.1f}", font=f["cell"],
-                     fg=C["muted"] if dim or vs is None else (C["green"] if vs >= 0 else C["red"]), bg=C["panel"]).grid(row=r, column=4, sticky="e", padx=px(5))
-            Label(grid, text=f"{row.games:,}", font=f["body"], fg=C["muted"], bg=C["panel"]).grid(row=r, column=5, sticky="e", padx=px(5))
+                     fg=C["muted"] if dim or vs is None else (C["green"] if vs >= 0 else C["red"]), bg=bg).grid(row=r, column=4, sticky="e", padx=px(5))
+            Label(grid, text="" if self.narrow else f"{row.games:,}", font=f["body"], fg=C["muted"], bg=bg).grid(row=r, column=5, sticky="e", padx=px(5))
             badge = self.badge(grid, row.rating, dim)
             if yours:
                 games = self.s.your_games(row.champion)
                 Label(grid, text=games or "–", font=f["body"], fg=C["teal"] if games and not dim else C["muted"],
-                         bg=C["panel"]).grid(row=r, column=6, sticky="e", padx=px(5))
-            badge.grid(row=r, column=7, padx=px(5), pady=px(2))
+                         bg=bg).grid(row=r, column=6, sticky="e", padx=px(5))
+            badge.grid(row=r, column=7, padx=px(5), pady=px(3))
 
     def _safe_rows(self, parent, rows, my_pick: str | None) -> None:
         """The table for when your opponent isn't known yet."""
@@ -1110,18 +1227,21 @@ class LiveScreen:
         grid.grid_columnconfigure(2, weight=1)
         yours = any(s.your_games(r.champion) for r in rows)
 
+        bg = C["panel"]
+
         def cell(r, col, text, font, fg, sticky="w") -> None:
-            Label(grid, text=text, font=font, fg=fg, bg=C["panel"]).grid(row=r, column=col, sticky=sticky, padx=px(5), pady=px(2))
+            Label(grid, text=text, font=font, fg=fg, bg=bg).grid(row=r, column=col, sticky=sticky, padx=px(5), pady=px(3))
 
         for col, label in ((2, "Champion"), (3, "Average"), (4, "Worst matchup"), (5, "Your games" if yours else "")):
             cell(0, col, label, f["small"], C["muted"], "w" if col in (2, 4) else "e")
         for r, row in enumerate(rows, start=1):  # the ones you can't pick are last
             dim, mine = bool(row.unavailable), row.champion == my_pick
+            bg = self._first(grid, r, 7) if r == 1 and not dim else C["panel"]
             cell(r, 0, "" if dim else str(r), f["h2"], C["gold"] if r == 1 and not dim else C["muted"], "e")
-            photo = app.icons.get(row.champion, px(28), grey=dim)
+            photo = app.icons.get(row.champion, px(30), grey=dim)
             if photo:
-                Label(grid, image=photo, bg=C["panel"]).grid(row=r, column=1, padx=px(3))
-            self._name_cell(grid, r, row.champion, row.unavailable, mine)
+                Label(grid, image=photo, bg=bg).grid(row=r, column=1, padx=px(3))
+            self._name_cell(grid, r, row.champion, row.unavailable, mine, bg)
             cell(r, 3, f"{row.win_rate:.1f}%", f["h2"], C["muted"] if dim else C["text"], "e")
             if row.worst:
                 cell(r, 4, f"{row.worst[0]} {row.worst[1]:.1f}%", f["body"], C["muted"])
@@ -1129,4 +1249,4 @@ class LiveScreen:
                 games = s.your_games(row.champion)
                 cell(r, 5, games or "–", f["body"], C["teal"] if games and not dim else C["muted"], "e")
             badge = self.badge(grid, row.rating, dim)
-            badge.grid(row=r, column=6, padx=px(5), pady=px(2))
+            badge.grid(row=r, column=6, padx=px(5), pady=px(3))

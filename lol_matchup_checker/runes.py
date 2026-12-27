@@ -30,8 +30,28 @@ class Rune:
     icon: str
 
 
+def _shard(cid: int, picture: str) -> Rune:
+    return Rune(cid, SHARDS[cid], 0, 0, f"perk-images/StatMods/StatMods{picture}Icon.png")
+
+
+_FORCE, _HEALTH = _shard(5008, "AdaptiveForce"), _shard(5001, "HealthScaling")
+SHARD_ROWS = [[_FORCE, _shard(5005, "AttackSpeed"), _shard(5007, "CDRScaling")],  # as in League, top to bottom
+              [_FORCE, _shard(5010, "MovementSpeed"), _HEALTH],
+              [_shard(5011, "HealthPlus"), _shard(5013, "Tenacity"), _HEALTH]]
+
+
+def full_shards(own: list[int], usual: list[int] = ()) -> list[int]:
+    """One shard for each row: the page's own where they fit, else the usual ones, else what nearly everyone takes."""
+    out = []
+    for n, (row, normal) in enumerate(zip(SHARD_ROWS, (5008, 5008, 5001))):
+        fits = {r.id for r in row}
+        out.append(next((ids[n] for ids in (own, usual) if len(ids) == 3 and ids[n] in fits), normal))
+    return out
+
+
 class Runes:
     def __init__(self, raw: list):
+        self.tree_icons: dict[int, str] = {t["id"]: t.get("icon", "") for t in raw}
         self.trees: dict[int, str] = {t["id"]: t["name"] for t in raw}
         self.rows: dict[int, list[list[Rune]]] = {
             t["id"]: [[Rune(r["id"], clean(r["name"]), t["id"], n, r["icon"]) for r in slot["runes"]] for n, slot in enumerate(t["slots"])]
@@ -55,6 +75,11 @@ class Setup:
     shards: list[int] = field(default_factory=list)
     lane: str = ""
     source: str = ""
+
+    @property
+    def perks(self) -> tuple[int, ...]:
+        """All nine, as League wants them."""
+        return (*self.runes, *self.shards)
 
     @property
     def keystone(self) -> int:
@@ -205,6 +230,9 @@ def advise(lane: Lane, *, player: str = "", player_setups: list[Setup] = (), key
         won = f", {s.win_rate}% won" if s.win_rate else ""
         latest = "the latest " if s.source == "latest" else ""
         return f"{s.games:,} of {latest}{s.total:,} games{won}"
+
+    for s in [*player_setups, *(mid.setups if mid else []), *([ugg] if ugg else [])]:
+        s.shards = full_shards(s.shards, ugg.shards if ugg else [])  # not every site has them
 
     if player and player_setups:
         first, *rest = sorted(player_setups, key=lambda s: -s.games)

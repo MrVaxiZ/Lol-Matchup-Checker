@@ -44,6 +44,8 @@ ENOUGH_PRO_GAMES = 15  # with this many, pros count fully (60%, u.gg's players 4
 HEALERS = frozenset("""Aatrox Belveth Briar DrMundo Fiddlesticks Fiora Gwen Illaoi Kayn Milio Nami Nilah Olaf Renekton
     Samira Senna Seraphine Sona Soraka Swain Sylas Taric Trundle Vladimir Volibear Warwick Yuumi Zac""".split())
 SHIELDERS = frozenset("Ivern Janna Karma Lulu Milio Renata Seraphine Sett Shen Sona TahmKench Taric Yuumi".split())
+# Riot rates these as half and half, but their abilities do magic damage
+MAGIC_ABILITIES = {"Alistar", "Bard", "Blitzcrank", "Braum", "Leona", "Rammus", "Rell", "Taric", "Thresh"}
 STUNNERS = frozenset("""Alistar Amumu Annie Ashe Blitzcrank Braum Elise Galio Leona Lissandra Lux Malzahar Maokai Morgana
     Nautilus Neeko Ornn Rakan Rell Sejuani Sion Skarner TahmKench Thresh TwistedFate Veigar Vi Zac Zyra""".split())
 
@@ -316,6 +318,7 @@ class Situation:
     seconds: float = 0.0
     keystone: int = 0  # the one you're playing, 0 if not known yet
     behind: Behind | None = None
+    shown: tuple[float, dict[str, str]] | None = None  # Teams.physical and .ways as they're on the screen
 
 
 @dataclass
@@ -333,16 +336,32 @@ class Teams:
     we_have_tank: bool
     we_have_wounds: str  # the teammate who already cuts healing
     we_lack: str  # "magic", "physical" or ""
+    ways: dict[str, str] = field(default_factory=dict)  # enemy -> "physical", "magic" or "mixed", from what they buy
+    going: dict[str, list[str]] = field(default_factory=dict)  # "magic" -> enemies who build more of it than usual
 
 
-def _physical(champ: dict, owned: list[Item]) -> float:
-    """Which part of a champion's damage is physical, 0-1."""
-    ad = sum(i.total for i in owned if i.stats[0])
-    ap = sum(i.total for i in owned if i.stats[1])
-    share = {"physical": 0.9, "magic": 0.1}.get(damage(champ), 0.5)
-    if ad + ap >= 1500:  # what they've really bought tells more than what they usually are
-        share = (share + 2 * ad / (ad + ap)) / 3
-    return share
+def _usual(champ: dict) -> float:
+    """Which part of a champion's damage is usually physical, 0-1."""
+    return 0.2 if champ["name"] in MAGIC_ABILITIES else {"physical": 0.9, "magic": 0.1}.get(damage(champ), 0.5)
+
+
+def _physical(champ: dict, ids: list[int], items: Items) -> float:
+    """The same, going by what they've bought: some champions can go either way, and any can surprise you.
+
+    It follows the gold in attack damage and ability power, parts too, so a Kai'Sa's first big rod tells already.
+    It has no steps and only moves for a champion who builds something else than usual."""
+    gold, physical = 1000.0, 1000 * _usual(champ)
+    for cid in ids:
+        item = items.bought(cid)
+        if item and (item.stats[0] or item.stats[1]):
+            ad = bool(item.stats[0]) / (bool(item.stats[0]) + bool(item.stats[1]))
+            gold += item.total
+            physical += item.total * (0.9 * ad + 0.15 * (1 - ad))  # basic attacks stay physical
+    return physical / gold
+
+
+def _way(physical: float) -> str:
+    return "physical" if physical >= 0.65 else "magic" if physical <= 0.35 else "mixed"
 
 
 def read_teams(s: Situation, items: Items) -> Teams:
@@ -353,9 +372,14 @@ def read_teams(s: Situation, items: Items) -> Teams:
     for f, gold in zip(s.enemies, worth):
         name, cid, owned = f.champ["name"], f.champ["id"], [i for c in f.items if (i := items.by_id.get(c))]
         done = items.finished(f.items)
-        share = _physical(f.champ, owned)
-        weight = (0.5 + 0.5 * gold / average if average else 1.0) * (0.5 if is_support(f.champ) else 1.0)
-        if f.champ["tags"][:1] == ["Tank"] and not any(i.stats[0] or i.stats[1] for i in owned):
+        bought, share = _physical(f.champ, f.items, items), _usual(f.champ)
+        way = t.ways[name] = _way(bought)
+        if way != _way(share):  # someone who builds something else than usual: counted fully as soon as it's clear
+            t.going.setdefault("physical" if bought > share else "magic", []).append(name)
+            share = {"physical": 0.9, "mixed": 0.5, "magic": 0.2}[way]
+        # whoever is ahead counts more, but only bit by bit: one purchase mustn't turn it around
+        weight = (4000 + gold) / (4000 + average) * (0.5 if is_support(f.champ) else 1.0)
+        if f.champ["tags"][:1] == ["Tank"] and not any(i.stats[0] or i.stats[1] for i in done):
             weight *= 0.6
         phys += weight * share
         total += weight
@@ -380,12 +404,16 @@ def read_teams(s: Situation, items: Items) -> Teams:
             t.stunners.append(name)
     if total:
         t.physical = phys / total
+        # it moves when someone changes what they build. That someone is a bit further ahead is no reason
+        if s.shown and s.shown[1] == t.ways and abs(t.physical - s.shown[0]) < 0.15:
+            t.physical = s.shown[0]
     team = s.allies + [s.me]
     t.we_have_tank = any(is_tank(f.champ) or sum(i.tanky for i in items.finished(f.items)) >= 2 for f in s.allies)
     for f in s.allies:
         if any("wounds" in i.does for c in f.items if (i := items.by_id.get(c))):
             t.we_have_wounds = f.champ["name"]
-    kinds = Counter(damage(f.champ) for f in team if not is_support(f.champ))
+    kinds = Counter("unknown" if damage(f.champ) == "unknown" else _way(_physical(f.champ, f.items, items))
+                    for f in team if not is_support(f.champ))
     if len(team) >= 4 and not kinds["mixed"] and not kinds["unknown"]:
         t.we_lack = "magic" if not kinds["magic"] else "physical" if not kinds["physical"] else ""
     return t
@@ -397,10 +425,6 @@ def _names(names: list[str]) -> str:
     return ", ".join(names[:-1]) + (" and " if len(names) > 1 else "") + names[-1]
 
 
-def _about(share: float) -> str:
-    return f"about {round(20 * share) * 5}%"
-
-
 def fits(item: Item, t: Teams) -> list[tuple[float, str]]:
     """How well an item fits this game: [(bonus, why)]. Bonuses are about -0.6 to 0.9; a malus has no text."""
     out: list[tuple[float, str]] = []
@@ -409,9 +433,9 @@ def fits(item: Item, t: Teams) -> list[tuple[float, str]]:
     if armor and mr:
         out.append((0.1, ""))
     elif armor:
-        out.append(((phys - 0.5) * 1.8, f"{_about(phys)} of their damage is physical" if phys >= 0.6 else ""))
+        out.append(((phys - 0.5) * 1.8, "good against physical damage" if phys >= 0.6 else ""))
     elif mr:
-        out.append(((magic - 0.5) * 1.8, f"{_about(magic)} of their damage is magic" if magic >= 0.6 else ""))
+        out.append(((magic - 0.5) * 1.8, "good against magic damage" if magic >= 0.6 else ""))
     if "wounds" in item.does:
         if not t.healers:
             out.append((-0.6, ""))
@@ -607,7 +631,7 @@ def suggest(s: Situation, items: Items, pro: list[ProGame], overview: Overview |
     matches = {cid: fits(items.by_id[cid], teams) for cid in usual}
     bonus = {cid: sum(b for b, _why in m) for cid, m in matches.items()}
     b = s.behind
-    lane_physical = _physical(b.champ, [i for c in b.items if (i := items.by_id.get(c))]) if b else 0.5
+    lane_physical = _physical(b.champ, b.items, items) if b else 0.5
     catch_up = {cid: catches_up(items.by_id[cid], b, lane_physical) for cid in usual} if b else {}
 
     owned = items.finished(s.me.items)
@@ -659,7 +683,7 @@ def suggest(s: Situation, items: Items, pro: list[ProGame], overview: Overview |
         if catching_up():
             lane = sorted(catch_up[cid], reverse=True)
             if any(w.startswith("protects") for _x, w in lane):  # says enough about their damage
-                reasons = [r for r in reasons if not r[1].startswith("about")]
+                reasons = [r for r in reasons if not r[1].startswith("good against")]
             reasons = lane + reasons
         why = [w for x, w in reasons if w and x >= 0.12][:2]
         rows.append(BuildRow(item, False, shown.get(cid), why, like if cid in theirs else ""))
@@ -1143,6 +1167,9 @@ class BuildData:
 
     def rune_icon(self, rune, send: Callable[[str, bytes], None]) -> None:
         self._picture(f"rune {rune.id}", f"{DDRAGON}/cdn/img/{rune.icon}", send)
+
+    def tree_icon(self, tree: int, send: Callable[[str, bytes], None]) -> None:
+        self._picture(f"tree {tree}", f"{DDRAGON}/cdn/img/{self.runes.tree_icons[tree]}", send)
 
     def _picture(self, name: str, url: str, send: Callable[[str, bytes], None]) -> None:
         def job() -> None:

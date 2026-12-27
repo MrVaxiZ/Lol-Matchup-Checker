@@ -27,6 +27,7 @@ RANK_PATH = "/lol-ranked/v1/current-ranked-stats"
 URIS = {"phase": "/lol-gameflow/v1/gameflow-phase", "lobby": "/lol-lobby/v2/lobby", "session": "/lol-champ-select/v1/session"}
 EVENT_NAMES = {"phase": "OnJsonApiEvent_lol-gameflow_v1_gameflow-phase", "lobby": "OnJsonApiEvent_lol-lobby_v2_lobby",
                "session": "OnJsonApiEvent_lol-champ-select_v1_session"}
+PAGES_PATH = "/lol-perks/v1/pages"
 PASSWORD = "test-password"
 HISTORY_URI = "/lol-match-history/v1/products/lol/current-summoner/matches"
 
@@ -34,6 +35,11 @@ HISTORY_URI = "/lol-match-history/v1/products/lol/current-summoner/matches"
 def game(game_id: int, champion: int, won: bool, queue: int = 420, seconds: int = 1800) -> dict:
     return {"gameId": game_id, "queueId": queue, "gameDuration": seconds,
             "participants": [{"championId": champion, "stats": {"win": won}}]}
+
+
+def rune_page(page_id: int, name: str, current: bool = False, modified: int = 0, deletable: bool = True) -> dict:
+    return {"id": page_id, "name": name, "current": current, "lastModified": modified, "isDeletable": deletable, "isValid": True,
+            "primaryStyleId": 8000, "subStyleId": 8400, "selectedPerkIds": []}
 
 
 def _frame(text: str) -> bytes:
@@ -53,6 +59,10 @@ class FakeLeagueClient:
         self.tier: str | None = None  # e.g. "GOLD"
         self.region = ""  # e.g. "EUNE"
         self.history: list[dict] = []  # newest first, see game()
+        self.pages: list[dict] = []  # rune pages, see rune_page()
+        self.max_pages = 2
+        self.refuse_pages = False
+        self.writes: list[tuple[str, str]] = []  # everything that was asked to change
         client = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -75,13 +85,37 @@ class FakeLeagueClient:
                     q = {k: int(v[0]) for k, v in parse_qs(urlsplit(self.path).query).items()}
                     page = client.history[q["begIndex"]:min(q["endIndex"] + 1, q["begIndex"] + 20)]  # 20 at a time
                     return self._send(200, {"games": {"gameCount": len(page), "games": page}})
+                if self.path == PAGES_PATH:
+                    return self._send(200, client.pages)
+                if self.path == "/lol-perks/v1/inventory":
+                    own = sum(p["isDeletable"] for p in client.pages)
+                    return self._send(200, {"ownedPageCount": client.max_pages, "customPageCount": own, "canAddCustomPage": own < client.max_pages})
                 kind = next((k for k, uri in URIS.items() if uri == self.path), None)
                 if kind is None or client.state[kind] is None:
                     return self._send(404, {"httpStatus": 404, "message": "not found"})
                 self._send(200, client.state[kind])
 
+            def do_DELETE(self):
+                client.writes.append(("DELETE", self.path))
+                left = [p for p in client.pages if self.path != f"{PAGES_PATH}/{p['id']}"]
+                found, client.pages = len(left) < len(client.pages), left
+                self._send(204 if found else 404, None)
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                client.writes.append(("POST", self.path))
+                if self.path != PAGES_PATH or client.refuse_pages and body["name"].startswith("LMC"):
+                    return self._send(400, {"message": "no"})
+                if sum(p["isDeletable"] for p in client.pages) >= client.max_pages:
+                    return self._send(400, {"message": "Max pages reached"})
+                if body.get("current"):
+                    for p in client.pages:
+                        p["current"] = False
+                client.pages.append({**rune_page(max([p["id"] for p in client.pages], default=0) + 1, ""), **body})
+                self._send(200, client.pages[-1])
+
             def _send(self, code, body):
-                data = json.dumps(body).encode()
+                data = b"" if body is None else json.dumps(body).encode()
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))

@@ -5,9 +5,9 @@ are written to a `lockfile` in the League install folder:
 
     LeagueClient:<pid>:<port>:<password>:https
 
-We only read from it: the game phase (lobby / queue / champ select), the lobby (which role you
-queued for) and the champ select session (your assigned role, both teams' picks). Nothing is ever
-sent to the client except the WebSocket subscriptions.
+We read the game phase (lobby / queue / champ select), the lobby (which role you queued for) and the
+champ select session (your assigned role, both teams' picks). The only thing we ever change is one rune
+page, and only if you ask for it (rune_page.py).
 
 Speed: the WebSocket pushes every change the moment it happens (no polling delay). If it can't
 be used, we poll over HTTPS every POLL_SECONDS instead (a local request takes a few ms).
@@ -184,6 +184,18 @@ class Http:
 
     def get(self, path: str):
         """JSON at `path`, or None if the client says there's nothing there (404, e.g. no lobby)."""
+        status, data = self.ask("GET", path)
+        if status == 404:
+            return None
+        if status >= 400:
+            raise OSError(f"League client answered {status} for {path}")
+        return data
+
+    def ask(self, method: str, path: str, body=None) -> tuple[int, object]:
+        """(status, JSON) of any request."""
+        headers = {"Authorization": self.creds.auth_header, "Accept": "application/json"}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
         for attempt in (0, 1):
             if self.conn is None:
                 if self.creds.protocol == "https":
@@ -191,20 +203,19 @@ class Http:
                 else:
                     self.conn = http.client.HTTPConnection("127.0.0.1", self.creds.port, timeout=self.timeout)
             try:
-                self.conn.request("GET", path, headers={"Authorization": self.creds.auth_header, "Accept": "application/json"})
+                self.conn.request(method, path, None if body is None else json.dumps(body), headers)
                 resp = self.conn.getresponse()
-                body = resp.read()
+                answer = resp.read()
             except (OSError, http.client.HTTPException):
                 self.close()
-                if attempt:
+                if attempt or method == "POST":  # it may have arrived: don't do it twice
                     raise
                 continue
-            if resp.status == 404:
-                return None
-            if resp.status >= 400:
-                raise OSError(f"League client answered {resp.status} for {path}")
-            return json.loads(body) if body else None
-        return None
+            try:
+                return resp.status, json.loads(answer) if answer else None
+            except ValueError:
+                return resp.status, None
+        raise OSError("no answer")
 
     def close(self) -> None:
         if self.conn is not None:
@@ -307,6 +318,7 @@ class Watcher:
         self.thread = threading.Thread(target=self._run, daemon=True, name="league-client")
         self.ws: WebSocket | None = None
         self.connected = False
+        self.creds: Credentials | None = None
         self._played = False  # a game was played since your results were last read
 
     def start(self) -> None:

@@ -27,7 +27,8 @@ class Node:
         self.make, self.key, self.cfg = make, (type(self), make if key is None else key), cfg
         self.children: list[Node] = []
         self.manager, self.where = "", {}
-        self.columns: dict[int, int] = {}
+        self.columns: dict[int, dict] = {}
+        self.behind = False  # lies under everything else in the same place
         self.events: dict[str, Callable] = {}
         self.widget: tk.Widget | None = None
         self.now = [self]  # shared with the widget's event handlers: whoever describes the widget now
@@ -48,8 +49,8 @@ class Node:
     def place(self, **options) -> None:
         self._put("place", options)
 
-    def grid_columnconfigure(self, column: int, weight: int) -> None:
-        self.columns[column] = weight
+    def grid_columnconfigure(self, column: int, weight: int, uniform: str = "") -> None:
+        self.columns[column] = {"weight": weight, "uniform": uniform}
 
     def bind(self, event: str, handler: Callable) -> None:
         self.events[event] = handler
@@ -81,8 +82,8 @@ class Node:
     def create(self, parent: tk.Misc, before: Node | None) -> None:
         self.widget = self.make(parent, self)
         self._bind()
-        for column, weight in self.columns.items():
-            self.widget.grid_columnconfigure(column, weight=weight)
+        for column, options in self.columns.items():
+            self.widget.grid_columnconfigure(column, **options)
         update(self.widget, [], self.children)
         self._show({"before": before.widget} if before and self.manager == "pack" else {})
 
@@ -106,8 +107,8 @@ class Node:
             self.widget.configure(**changed)
         self._bind()
         for column in self.columns.keys() | old.columns.keys():
-            if self.columns.get(column, 0) != old.columns.get(column, 0):
-                self.widget.grid_columnconfigure(column, weight=self.columns.get(column, 0))
+            if self.columns.get(column) != old.columns.get(column):
+                self.widget.grid_columnconfigure(column, **self.columns.get(column, {"weight": 0, "uniform": ""}))
         update(self.widget, old.children, self.children)
         if self.where != old.where:
             for option in old.where.keys() - self.where.keys():
@@ -134,6 +135,8 @@ def update(parent: tk.Misc, old: list[Node], new: list[Node]) -> None:
         for node in new:
             if node.manager == "place":
                 node.widget.lift()  # it lies on top of the others
+            elif node.behind:
+                node.widget.lower()
 
 
 def _gone(node: Node) -> None:

@@ -65,10 +65,14 @@ your lane opponent locks in. You don't need to type anything.
   counting how often each one is picked (a counter nobody plays isn't worth a ban). The first time, it asks
   whether to keep showing it. You can turn it on or off later under **⚙ Options**.
 - **Runes, after you lock in:** from then until the loading screen it shows the full rune page to take, laid out like in
-  League. It takes the keystone most pros use and the page usually played with it; other pages are next to it. When the game
+  League: both trees and the shards, with the ones to take lit up. It takes the keystone most pros use and the page usually played with it; other pages are next to it. When the game
   starts loading you can't change runes anymore, so they make room for the item build.
-- **Build like one player:** pros build quite differently. Click **Like: all pros** (or **⚙ Options → Runes and builds
-  like…**) and pick a player who plays that champion a lot, say RaiderGO for Darius or Agurin for Elise. You get their runes
+- **Import into League:** one click makes that page your current one in the League client. With **Always import** it happens by
+  itself after you lock in: once per champ select (and again if you choose another player), so it doesn't undo what you change
+  afterwards. The app keeps one page of its own there, called "LMC" and the champion, and only replaces that one. If all your
+  pages are in use, it asks before it replaces one of yours. It's off until you switch it on.
+- **Build like one player:** pros build quite differently. Click **Like: all pros** (or **⚙ Options → Runes and items
+  like**) and pick a player who plays that champion a lot, say RaiderGO for Darius or Agurin for Elise. You get their runes
   and their core items first; the rest still fits both teams. It's remembered for each champion. A red **S** marks
   streamers, a blue **P** pros, and only players who have games on that champion are listed. **More players…** shows all of
   them with team, server and number of games, and takes any Riot ID (`Name#TAG`), also a friend's. Their latest matches
@@ -78,8 +82,11 @@ your lane opponent locks in. You don't need to type anything.
 - **What to build, once the game starts:** the screen turns into a build for this game. It starts from what pros build on
   your champion ([ProBuilds.net](https://probuilds.net)) and what players at your rank build (u.gg), and picks what fits
   both teams: the enemies' damage, tanks, healing, shields and crit, and what your own team lacks. Items go with
-  runes: it uses the games played with the keystone you took. The reason is written under each item. It follows what everyone buys, and shows what to buy next with the gold you have. The first time, it
-  asks whether to keep showing it. Summoner's Rift only.
+  runes: it uses the games played with the keystone you took. The next item is at the top, with what to buy right now for
+  the gold you have. The reason is written under each item, and it follows what everyone buys. The first time, it asks whether
+  to keep showing it. Summoner's Rift only.
+- **Their damage:** the bar next to it shows how much of the enemies' damage is physical and how much magic. It follows
+  champions who can go either way, like Kai'Sa, as soon as what they buy makes it clear, and says who it is.
 - **Behind in lane?** If your lane opponent gets clearly ahead (about 700 gold, or two levels), the screen says by how much and
   changes the next two items: ones that protect you from that opponent, and cheaper ones. Armor or magic resist parts are bought
   first. They're still only items really built on your champion, and once you've caught up the usual build is back. The game
@@ -88,19 +95,19 @@ your lane opponent locks in. You don't need to type anything.
 - **Banned or taken** champions in your pool are greyed out. Your current pick is highlighted.
 - **Best counters** lists anyone who beats your opponent; ★ marks the champions in your pool.
 - **Fast:** while you're in the lobby or in queue, it already loads u.gg's data for your role and pool, and
-  keeps a copy on disk. When your opponent locks in, it only looks the answer up in memory. The screen
-  shows how long that took (about 15–20 ms).
-- **⚙ Options:** bring the window to the front when your opponent locks in, keep it always on top, show ban
-  suggestions, or **open this screen when the app starts** (also a checkbox on the home screen). When champ
-  select starts, the app switches to this screen by itself.
+  keeps a copy on disk. When your opponent locks in, it only looks the answer up in memory. How long
+  that took (about 15–20 ms) is at the bottom left.
+- **⚙ Options:** everything that can be switched on or off is in one window: the suggestions, whose runes and items you
+  want, bringing the window to the front when your opponent locks in, keeping it always on top, and **opening this screen
+  when the app starts**. When champ select starts, the app switches to this screen by itself.
 - Not sure what a number means? Hover the small **?** next to it.
 - It only **reads** champ select and the running game through League's own local connections (what the game shows is
-  what you see on the scoreboard). It never clicks or types anything
-  in League.
+  what you see on the scoreboard). The one thing it ever changes is its own rune page, if you import it. It never clicks or
+  types anything in League.
 
 ### Start with Windows and wait in the tray
 
-Tick **Start with Windows and wait in the tray** on the home screen (or under **⚙ Options**). The app then starts
+Switch on **Start with Windows and wait in the tray** under **⚙ Options**. The app then starts
 hidden next to the clock, and opens by itself when champ select starts. Closing the window only hides it; to really
 close it, right-click the icon and choose **Quit**. It hardly uses any CPU while it waits.
 
@@ -262,7 +269,8 @@ lol_matchup_checker/
 ├── counters.py   counter finder
 ├── ugg_data.py   u.gg's data files
 ├── builds.py     what to build: ProBuilds, u.gg's builds, fitting items to both teams (build_gui.py: the screen)
-├── runes.py      rune pages and single players' setups from MID.GG (rune_gui.py: the screen, pages.py: reading web pages)
+├── runes.py      rune pages and single players' setups from MID.GG (rune_gui.py: the screen, rune_page.py: into the
+│                 League client, pages.py: reading web pages)
 ├── deeplol.py    pros and streamers and their latest matches (people_gui.py: the window to pick one)
 ├── ingame.py     who has which items in the running game
 ├── player.py     your rank, your results and the team hints

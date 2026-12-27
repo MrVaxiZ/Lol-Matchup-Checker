@@ -106,7 +106,7 @@ def test_armor_or_magic_resist():
     armor = lambda b: sum(r.item.stats[2] for r in b.rows)  # noqa: E731
     resist = lambda b: sum(r.item.stats[3] for r in b.rows)  # noqa: E731
     assert armor(physical) > armor(magic) and resist(magic) > resist(physical)
-    assert any("damage is physical" in w for r in physical.rows for w in r.why)
+    assert any("against physical damage" in w for r in physical.rows for w in r.why)
     assert names(physical)[0] == names(magic)[0] == "Stridebreaker"  # the first item is the champion's, not the enemies'
 
 
@@ -625,6 +625,48 @@ def test_catch_up_build_of_a_chosen_player():
     usual, now = behind("Darius", "Aatrox", core=core, like="RaiderGO")
     assert names(usual)[0] == "Youmuu's Ghostblade" and names(now)[:2] == ["Plated Steelcaps", "Dead Man's Plate"]
     assert "Youmuu's Ghostblade" in names(now) and now.rows[1].core_of == "RaiderGO"
+
+
+def their_damage(*enemies, before=None):
+    return read_teams(Situation(fighter("Darius"), Lane.TOP, [], [fighter(*e) for e in enemies], 500, 600.0,
+                                shown=before and (before.physical, before.ways)), ITEMS)
+
+
+def test_their_damage_stays_put_while_they_shop():
+    team = [["Aatrox"], ["Sejuani"], ["Zed"], ["Ahri"], ["Leona"]]
+    start = their_damage(*team)
+    for n, bought in {0: ["Phage", "Long Sword"], 1: ["Chain Vest"], 2: ["Serrated Dirk"], 3: ["Needlessly Large Rod", "Dark Seal"]}.items():
+        now = their_damage(*(e + bought if k == n else e for k, e in enumerate(team)), before=start)  # first one back to base
+        assert now.physical == start.physical and not now.going
+    ahead = their_damage(team[0] + ["Black Cleaver", "Sterak's Gage"], *team[1:], before=start)
+    assert ahead.physical == start.physical and not ahead.going
+
+
+def test_their_damage_follows_who_goes_the_other_way():
+    team = [["Aatrox"], ["Sejuani"], ["Zed"], ["Ahri"]]
+    # Kai'Sa could do either: her first big part tells, and one champion is enough to move it
+    start = their_damage(*team, ["Kai'Sa"])
+    magic = their_damage(*team, ["Kai'Sa", "Needlessly Large Rod"], before=start)
+    attack = their_damage(*team, ["Kai'Sa", "B. F. Sword"], before=start)
+    assert magic.physical < start.physical < attack.physical
+    assert magic.going == {"magic": ["Kai'Sa"]} and attack.going == {"physical": ["Kai'Sa"]}
+    # a Varus is physical, until he isn't
+    start = their_damage(*team, ["Varus"])
+    assert their_damage(*team, ["Varus", "B. F. Sword"], before=start).physical == start.physical
+    half = their_damage(*team, ["Varus", "Needlessly Large Rod"], before=start)
+    full = their_damage(*team, ["Varus", "Nashor's Tooth", "Rabadon's Deathcap"], before=half)
+    assert full.physical < half.physical < start.physical and full.going == {"magic": ["Varus"]}
+    assert start.physical - full.physical >= 0.1
+    # and an Ahri with attack damage (it happens)
+    assert their_damage(["Ahri", "Trinity Force", "Black Cleaver"]).going == {"physical": ["Ahri"]}
+    assert their_damage(["Darius"], ["Lee Sin"], ["Jinx"]).physical > 0.85 and their_damage(["Ahri"], ["Leona"]).physical < 0.2
+
+
+def test_our_own_team_counts_by_what_it_buys():
+    def lack(*kaisa):
+        return read_teams(Situation(fighter("Darius"), Lane.TOP, [fighter("Lee Sin"), fighter("Zed"), fighter("Kai'Sa", *kaisa),
+                                                                 fighter("Thresh")], [fighter("Ahri")], 500), ITEMS).we_lack
+    assert lack() == "" and lack("B. F. Sword") == "magic" and lack("Needlessly Large Rod") == ""
 
 
 def test_watcher_reports_changes_only(monkeypatch):

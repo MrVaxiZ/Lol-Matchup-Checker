@@ -30,7 +30,7 @@ from tkinter import ttk
 
 from .data import CHAMP_ALIASES, app_data_dir, champion_slug, normalize_patch
 from . import single
-from .models import RATING_STYLES
+from .models import NA
 from .ugg_data import EMERALD_PLUS, RANK_LABELS, RANK_URLS, RANKS
 from .window import WindowMemory
 
@@ -60,6 +60,11 @@ LANES = [("top", "TOP"), ("jg", "JUNGLE"), ("mid", "MID"), ("adc", "ADC"), ("sup
 DDRAGON = "https://ddragon.leagueoflegends.com"
 
 SUPPORT_URL = "https://buymeacoffee.com/vaxiz"
+
+
+# grade -> (fill, text): the colors of the Excel sheets, but made for a dark screen
+GRADES = {"S+": ("8E5BD6", "FFFFFF"), "S": ("3D7BE0", "FFFFFF"), "A": ("2B9160", "FFFFFF"), "B": ("93B83F", "10151A"),
+          "C": ("DDB23F", "10151A"), "D": ("CF4458", "FFFFFF"), NA: ("2B3641", "8A96A3")}
 
 
 def _cache_dir() -> Path:
@@ -255,6 +260,7 @@ class IconStore:
     def __init__(self):
         self.raw: dict[str, bytes] = {}
         self.images: dict[tuple[str, int], tk.PhotoImage] = {}
+        self.rings: dict[tuple[int, str], object] = {}
         self._pil: bool | None = None
 
     @property
@@ -293,6 +299,55 @@ class IconStore:
                 self.images[key] = tk.PhotoImage(width=size, height=size)
                 self.images[key].put(color, to=(0, 0, size, size))
         return self.images[key]
+
+    def _drawn(self, key: tuple, width: int, height: int, paint) -> tk.PhotoImage | None:
+        """A small shape with smooth edges (tkinter's own are jagged): painted four times as big. None without Pillow."""
+        if key not in self.images and self.pil:
+            from PIL import Image, ImageDraw, ImageTk
+            big = Image.new("RGBA", (4 * width, 4 * height))
+            paint(ImageDraw.Draw(big), 4 * width, 4 * height)
+            self.images[key] = ImageTk.PhotoImage(big.resize((width, height), Image.LANCZOS))
+        return self.images.get(key)
+
+    def switch(self, on: bool, width: int, height: int) -> tk.PhotoImage | None:
+        def paint(d, w, h) -> None:
+            d.rounded_rectangle((0, 0, w - 1, h - 1), radius=h // 2, fill=C["gold"] if on else C["line"])
+            gap, x = h * 0.16, w - h if on else 0
+            d.ellipse((x + gap, gap, x + h - gap, h - gap), fill="#10151a" if on else C["muted"])
+        return self._drawn(("switch", width, on), width, height, paint)
+
+    def rune(self, name: str, size: int, ring: str = "") -> tk.PhotoImage | None:
+        """A rune as in League: round, in color with a ring if it's taken, grey if not. None if it isn't loaded yet."""
+        data = self.raw.get(champion_slug(name))
+        if data is None or not self.pil:
+            return self.get(name, size, grey=not ring)
+        key = (name, size, ring or "off")
+        if key not in self.images:
+            from PIL import Image, ImageEnhance, ImageOps, ImageTk
+            inner = round(size * (0.80 if ring else 0.86))
+            icon = Image.open(io.BytesIO(data)).convert("RGBA").resize((inner, inner), Image.LANCZOS, reducing_gap=2.0)
+            if not ring:
+                alpha = icon.getchannel("A")
+                icon = ImageEnhance.Brightness(ImageOps.grayscale(icon).convert("RGBA")).enhance(0.55)
+                icon.putalpha(alpha)
+            out = self._ring(size, ring).copy() if ring else Image.new("RGBA", (size, size))
+            out.alpha_composite(icon, ((size - inner) // 2, (size - inner) // 2))
+            self.images[key] = ImageTk.PhotoImage(out)
+        return self.images[key]
+
+    def _ring(self, size: int, color: str):
+        """Drawn large and made smaller, so it's smooth. Only once: there are few of them, but many runes."""
+        if (size, color) not in self.rings:
+            from PIL import Image, ImageDraw
+            big = size * 4
+            ring = Image.new("RGBA", (big, big))
+            ImageDraw.Draw(ring).ellipse((2, 2, big - 3, big - 3), fill=C["bg"], outline=color, width=max(6, big // 18))
+            self.rings[size, color] = ring.resize((size, size), Image.LANCZOS)
+        return self.rings[size, color]
+
+    def disc(self, size: int) -> tk.PhotoImage | None:
+        return self._drawn(("disc", size, False), size, size,
+                           lambda d, w, h: d.ellipse((2, 2, w - 3, h - 3), fill=C["card"], outline=C["muted"], width=4))
 
     def blank(self, size: int) -> tk.PhotoImage:
         """Nothing, as wide as a badge: keeps names without one in line with the others."""
@@ -609,7 +664,7 @@ class App:
         mono = next((f for f in ("Cascadia Mono", "Consolas", "Menlo", "DejaVu Sans Mono") if f in families), "TkFixedFont")
         self.f = {
             "title": (ui, 22, "bold"), "h1": (ui, 15, "bold"), "h2": (ui, 11, "bold"), "body": (ui, 10),
-            "small": (ui, 8), "btn": (ui, 10, "bold"), "big": (ui, 13, "bold"), "mono": (mono, 9),
+            "small": (ui, 9), "btn": (ui, 10, "bold"), "big": (ui, 13, "bold"), "mono": (mono, 9),
             "cell": (ui, 9, "bold"),
         }
 
@@ -620,9 +675,9 @@ class App:
             root.iconphoto(True, self._window_icon)
         except (tk.TclError, OSError):
             pass
-        root.minsize(self.px(900), self.px(620))
+        root.minsize(self.px(960), self.px(680))
         self.window = WindowMemory(root, self.settings.data.get("window"), lambda spot: self.settings.put("window", spot))
-        self.window.restore((self.px(1180), self.px(800)), (self.px(900), self.px(620)))
+        self.window.restore((self.px(1180), self.px(800)), (self.px(960), self.px(680)))
         self._style()
 
         self.screen = tk.Frame(root, bg=C["bg"])
@@ -669,6 +724,7 @@ class App:
                     arrowcolor=C["muted"], bordercolor=C["line"], insertcolor=C["text"])
 
     def _clear(self) -> None:
+        self.live_screen = None
         for w in self.screen.winfo_children():
             w.destroy()
         self.tiles = {}
@@ -678,9 +734,15 @@ class App:
         """Small "buy me a coffee" line at the bottom of every screen."""
         bar = tk.Frame(self.screen, bg=C["bg"])
         bar.pack(side="bottom", fill="x", pady=(self.px(3), self.px(4)))
-        line = tk.Frame(bar, bg=C["bg"])
-        line.pack()
         small = self.f["small"]
+        # room on both sides for what a screen has to say quietly
+        self.foot_left, self.foot_right = (tk.Label(bar, text="", font=small, fg=C["muted"], bg=C["bg"]) for _ in range(2))
+        self.foot_left.grid(row=0, column=0, sticky="w", padx=(self.px(18), 0))
+        self.foot_right.grid(row=0, column=2, sticky="e", padx=(0, self.px(18)))
+        for side in (0, 2):
+            bar.grid_columnconfigure(side, weight=1, uniform="side")
+        line = tk.Frame(bar, bg=C["bg"])
+        line.grid(row=0, column=1)
         tk.Label(line, text="☕ ", fg=C["gold"], bg=C["bg"], font=small, padx=0).pack(side="left")
         tk.Label(line, text="If you enjoy the app and would like to support me, ", fg=C["muted"], bg=C["bg"],
                  font=small, padx=0).pack(side="left")
@@ -958,13 +1020,9 @@ class App:
                         "Pick the champions you play.\nSee how each does vs every laner.", lambda: self.show_setup("matchups"))
         self._home_card(cards, "◉", "Live champ select",
                         "Reads champ select from League.\nYour best pick the moment\nyour opponent locks in.", self.show_live)
-        checks = tk.Frame(wrap, bg=C["bg"])
-        checks.pack(pady=(self.px(22), 0))
-        for text, var, command in (("Open Live champ select when the app starts", self.start_live, self.save_start_screen),
-                                   (self.tray_text(), self.in_tray, self.tray_changed)):
-            tk.Checkbutton(checks, text=text, variable=var, command=command, bg=C["bg"], fg=C["muted"],
-                           selectcolor=C["card"], activebackground=C["bg"], activeforeground=C["text"],
-                           font=self.f["body"], bd=0, highlightthickness=0, cursor="hand2").pack(anchor="w")
+        from .options_gui import OptionsWindow
+        FlatButton(wrap, "⚙  Options", lambda: OptionsWindow(self), bg=C["bg"], fg=C["muted"], font=self.f["btn"]).pack(
+            pady=(self.px(20), 0))
 
     def _home_card(self, parent, glyph, title, text, command) -> None:
         card = tk.Frame(parent, bg=C["card"], width=self.px(300), height=self.px(220), cursor="hand2",
@@ -997,7 +1055,8 @@ class App:
         bar.pack(fill="x")
         self.back_btn = FlatButton(bar, "←  Back", back, bg=C["panel"], font=self.f["btn"])
         self.back_btn.pack(side="left", padx=self.px(8), pady=self.px(8))
-        tk.Label(bar, text=title, font=self.f["h1"], fg=C["gold"], bg=C["panel"]).pack(side="left", padx=self.px(8))
+        bar.title = tk.Label(bar, text=title, font=self.f["h1"], fg=C["gold"], bg=C["panel"])
+        bar.title.pack(side="left", padx=self.px(8))
         return bar
 
     def show_setup(self, mode: str) -> None:
@@ -1444,7 +1503,7 @@ class App:
         return tk.Label(parent, **self.rating_look(rating, text, width))
 
     def rating_look(self, rating: str, text: str | None = None, width: int = 4) -> dict:
-        fill, font = RATING_STYLES.get(rating, RATING_STYLES["N/A"])
+        fill, font = GRADES.get(rating, GRADES[NA])
         return {"text": text or rating, "bg": f"#{fill}", "fg": f"#{font}", "font": self.f["cell"], "width": width}
 
     # ---- rating filter: click a rating in the legend to highlight only those, click again to reset
@@ -1469,7 +1528,7 @@ class App:
         row = tk.Frame(parent, bg=C["bg"])
         row.pack(fill="x", pady=(self.px(8), 0))
         for rating, label in (("D", "< 49%"), ("C", "49–51 skill matchup"), ("B", "51–53"), ("A", "53–55"), ("S", "55–60"), ("S+", "60%+")):
-            fill, font = RATING_STYLES[rating]
+            fill, font = GRADES[rating]
             ring = tk.Frame(row, bg=C["bg"], padx=self.px(2), pady=self.px(2), cursor="hand2")
             ring.pack(side="left")
             badge = self._rating_badge(ring, rating, width=3)
@@ -1489,7 +1548,7 @@ class App:
                 w.bind("<Button-1>", lambda e, r=rating: self._set_rating_filter(r))
             self.filter_painters.append(paint)
             paint()
-        hint = tk.Label(row, text="← click a rating (here or in the table) to highlight only those, click again to show all",
+        hint = tk.Label(row, text="← click a grade to show only those",
                         fg=C["muted"], bg=C["bg"], font=self.f["small"])
         hint.pack(side="left", padx=(self.px(6), 0))
 
@@ -1568,7 +1627,7 @@ class App:
         badge = self._rating_badge(grid, m.rating)
         badge.grid(row=r, column=6, **pad)
         self._make_filter_click(badge, m.rating)
-        fill, font = RATING_STYLES[m.rating]
+        fill, font = GRADES[m.rating]
 
         def paint():
             on = self._shown(m.rating)
@@ -1659,7 +1718,7 @@ class App:
                     icon.configure(image=photo)
                 name.configure(fg=C["text"] if row_on else C["line"])
                 for lbl, m in cells:
-                    fill, font = RATING_STYLES[m.rating]
+                    fill, font = GRADES[m.rating]
                     on = self._shown(m.rating)
                     lbl.configure(bg=f"#{fill}" if on else C["card"], fg=f"#{font}" if on else C["line"])
                 if best_parts:

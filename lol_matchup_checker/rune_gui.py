@@ -5,9 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .build_gui import CardView
-from .gui import C
-from .runes import SHARDS, Advice, Rune, Setup
-from .sheet import Frame, Label, paints
+from .gui import C, champion_slug
+from .options_gui import Switch
+from .runes import SHARD_ROWS, Advice, Rune, Setup
+from .sheet import Button, Frame, Label, Other, paints
+
+TREE_COLORS = {8000: "#c8aa6e", 8100: "#dc4747", 8200: "#9faafc", 8400: "#a1d586", 8300: "#49aab9"}  # as in League
 
 
 @dataclass
@@ -21,20 +24,38 @@ class RuneView(CardView):
         s, advice = self.s, state.advice
         mine = self._matchup(ans)
         base = (state.champ["key"], s.rune_asked, s.like_for(state.champ["key"]), s.status_of(state.champ["key"]),
-                (ans.enemy, mine.win_rate, mine.games) if mine else ans.enemy if ans else None, tuple(sorted(s.builds.failed)))
+                (ans.enemy, mine.win_rate, mine.games) if mine else ans.enemy if ans else None, tuple(sorted(s.builds.failed)),
+                self.screen.narrow, self._big())
         if not isinstance(advice, Advice):
             return base + (advice,)
-        pages = [advice.page, *(p for p, _note in advice.others)]
-        shown = [r for tree in {s.builds.runes.by_id[i].tree for i in advice.page.runes} for row in s.builds.runes.rows[tree] for r in row]
-        shown += [s.builds.runes.by_id[i] for p in pages[1:] for i in p.runes]
-        return base + (str(advice), tuple(bool(self.picture(r, 30)) for r in shown),
+        runes, pages = s.builds.runes, [advice.page, *(p for p, _note in advice.others)]
+        trees = {runes.by_id[i].tree for i in advice.page.runes}
+        shown = [r for tree in trees for row in runes.rows[tree] for r in row] + [r for row in SHARD_ROWS for r in row]
+        shown += [runes.by_id[i] for p in pages[1:] for i in p.runes]
+        return base + (str(advice), str(s.importing), tuple([self._loaded(r) for r in shown] + [self._tree_loaded(t) for t in trees]),
                        tuple(bool(self.item_picture(i, 26)) for p in pages for i in self._items_of(p)))
 
-    def picture(self, rune: Rune, size: int, grey: bool = False):
-        photo = self.app.icons.get(f"rune {rune.id}", self.px(size), grey=grey)
-        if photo is None:
+    def _big(self) -> bool:
+        """Is there room for larger runes?"""
+        return self.screen.room > 12 and not self.screen.narrow
+
+    # ---- pictures (read in the background the first time)
+
+    def _loaded(self, rune: Rune) -> bool:
+        there = champion_slug(f"rune {rune.id}") in self.app.icons.raw
+        if not there:
             self.s.builds.rune_icon(rune, self.send_icon)
-        return photo
+        return there
+
+    def _tree_loaded(self, tree: int) -> bool:
+        there = champion_slug(f"tree {tree}") in self.app.icons.raw
+        if not there and self.s.builds.runes.tree_icons.get(tree):
+            self.s.builds.tree_icon(tree, self.send_icon)
+        return there
+
+    def _rune(self, parent, rune: Rune, size: int, ring: str = "") -> Label:
+        icons, size = self.app.icons, self.px(size)
+        return Label(parent, image=icons.rune(f"rune {rune.id}", size, ring) or icons.blank(size), bg=parent.cget("bg"), bd=0)
 
     def _items_of(self, page: Setup) -> list:
         return [i for i in (self.s.builds.items.by_id.get(c) for c in page.items) if i]
@@ -50,54 +71,98 @@ class RuneView(CardView):
         px, box, name = self.px, self.screen.left, state.champ["name"]
         advice = state.advice
         note = advice.note if isinstance(advice, Advice) else "from pros and u.gg"
-        head = self.screen._card_head(box, f"Runes for {name}", note, name, help_key="runes", border="gold")
+        head = self.screen._card_head(box, "Runes to take", note, name, help_key="runes", border="gold")
         self.like_button(head, state.champ)
         if not isinstance(advice, Advice):
             text = f"Loading runes for {name}…" if advice == "loading" else f"Couldn't load any runes for {name}."
             self._label(box, text, fg="muted" if advice == "loading" else "yellow").pack(anchor="w", padx=px(14), pady=px(8))
             return
         if not self.s.rune_asked:
-            self._ask(box, "This is a rune suggestion. Keep it?", self.screen.keep_runes)
-        runes, page = self.s.builds.runes, advice.page
-        grid = Frame(box, bg=C["panel"])
-        grid.pack(anchor="w", padx=px(12), pady=(px(2), 0))
-        chosen = [runes.by_id[i] for i in page.runes]
-        r = 0
-        for tree in dict.fromkeys(rune.tree for rune in chosen):
-            main = tree == chosen[0].tree
-            self._label(grid, runes.trees[tree].upper(), "small", "gold").grid(row=r, column=0, sticky="w", pady=(px(4 if r else 0), px(2)))
-            r += 1
-            for options in runes.rows[tree] if main else runes.rows[tree][1:]:
-                taken = next((o for o in options if o in chosen), None)
-                if taken is None:
-                    continue  # the row of the second tree nothing is taken from
-                strip = Frame(grid, bg=C["panel"])
-                strip.grid(row=r, column=0, sticky="w", pady=px(1))
-                size = 34 if main and options is runes.rows[tree][0] else 26
-                for option in options:  # the whole row as in League, so you find it at a glance
-                    on = option is taken
-                    tile = Frame(strip, bg=C["gold"] if on else C["panel"], padx=px(2), pady=px(2))
-                    tile.pack(side="left", padx=(0, px(4)))
-                    photo = self.picture(option, size, grey=not on)
-                    if photo:
-                        Label(tile, image=photo, bg=C["card"] if on else C["panel"], bd=0).pack()
-                    else:
-                        Frame(tile, bg=C["card"], width=px(size), height=px(size)).pack()
-                self._label(grid, taken.name, "h2").grid(row=r, column=1, sticky="w", padx=(px(12), 0))
-                r += 1
-        if page.shards:
-            line = self._line(box, padx=px(12), pady=(px(6), 0))
-            self._label(line, "SHARDS", "small", "gold").pack(side="left", padx=(0, px(10)))
-            self._label(line, "  ·  ".join(SHARDS.get(i, "?") for i in page.shards)).pack(side="left")
-        self._goes_with(box, page, (px(6), px(6)), px(12))
+            self.screen.ask(box, "This is a rune suggestion.", self.screen.keep_runes)
+        page = advice.page
+        if self.s.rune_asked or self._big():  # no room for both in a small window
+            self._goes_with(box, page, (px(4), px(10)), 0, side="bottom", anchor="center")
+        self._import_line(box, state)
+        middle = Frame(box, bg=C["panel"])
+        middle.pack(expand=True)
+        self._page(middle, page)
 
-    def _goes_with(self, box, page: Setup, pady, padx) -> None:
-        items = self._items_of(page)
+    def _page(self, box, page: Setup) -> None:
+        """Like the rune page in League: the main tree on the left, the second one and the shards on the right,
+        everything there is to choose from, and the ones to take lit up."""
+        px, runes = self.px, self.s.builds.runes
+        sizes = (54, 40, 26) if self._big() else (44, 32, 22)  # keystones, runes, shards
+        chosen = [runes.by_id[i] for i in page.runes]
+        main, second = chosen[0].tree, chosen[-1].tree
+        for column, tree in enumerate((main, second)):
+            side = Frame(box, bg=C["panel"])
+            side.grid(row=0, column=column, sticky="n", padx=(0, 0) if column == 0 else (px(34), 0))
+            title = self._line(side, anchor="center", pady=(px(2), px(6)))
+            icon = self.app.icons.get(f"tree {tree}", px(20)) if self._tree_loaded(tree) else None
+            Label(title, image=icon or self.app.icons.blank(px(20)), bg=C["panel"], bd=0).pack(side="left", padx=(0, px(6)))
+            Label(title, text=runes.trees[tree], font=self.f["h2"], fg=TREE_COLORS.get(tree, C["gold"]), bg=C["panel"]).pack(side="left")
+            for n, options in enumerate(runes.rows[tree]):
+                if n or tree == main:
+                    self._choice(side, options, next((o for o in options if o in chosen), None), TREE_COLORS.get(tree, C["gold"]),
+                                 sizes[0] if n == 0 else sizes[1])
+            if tree == second:
+                Frame(side, bg=C["line"], height=px(1)).pack(fill="x", pady=(px(2), px(6)))
+                for options, taken in zip(SHARD_ROWS, page.shards):
+                    self._choice(side, options, next((o for o in options if o.id == taken), None), C["gold"], sizes[2], named=False)
+
+    def _choice(self, side, options: list[Rune], taken: Rune | None, color: str, size: int, named: bool = True) -> None:
+        """One row to choose from."""
+        px = self.px
+        row = self._line(side, anchor="center", pady=(0, 0 if named else px(3)))
+        for option in options:
+            self._rune(row, option, size, color if option is taken else "").pack(side="left", padx=px(5 if named else 9))
+        if named:
+            self._label(side, taken.name if taken else "", "small").pack(pady=(0, px(4)))
+
+    # ---- into the League client
+
+    def _import_line(self, box, state: RuneState) -> None:
+        s, px, page = self.s, self.px, state.advice.page
+        line = Frame(box, bg=C["panel"])
+        line.pack(side="bottom", pady=(px(4), px(6)))
+        how = s.importing if s.importing.runes == page.perks else type(s.importing)()
+        gold = {"bg": C["gold"], "fg": "#10151a", "hover": "#e0c48a"}
+        plain = {"bg": C["card"], "fg": C["text"], "hover": C["hover"]}
+        text, look = {"": ("Import into League", gold), "busy": ("Importing…", plain), "done": ("✓  In League", {**plain, "fg": C["green"]}),
+                      "failed": ("Try again", gold), "full": ("Replace it", gold)}[how.state]
+        replace = how.replace[0] if how.state == "full" and how.replace else None
+        if how.state == "failed":
+            self._label(box, "League didn't take the runes.", "small", "yellow").pack(side="bottom")
+        elif how.state == "full":
+            self._label(box, "All your rune pages are in use." + (f" Replace \"{how.replace[1]}\"?" if replace else ""), "small",
+                        "yellow").pack(side="bottom")
+        if how.state != "full" or replace:
+            Button(line, text, lambda: self._import(state, page, replace), font=self.f["btn"], padx=px(16), pady=px(6), **look).pack(side="left")
+
+        def flip() -> None:
+            s.rune_import.set(not s.rune_import.get())
+            s.option_changed(s.rune_import)
+            self.screen.redraw()
+        switch = Other(line, "always import", lambda p: Switch(p, s.rune_import, px, self.app.icons))
+        switch.pack(side="left", padx=(px(18), px(8)))
+        label = Label(line, text="Always import", font=self.f["body"], fg=C["text"], bg=C["panel"], cursor="hand2")
+        label.pack(side="left")
+        for node in (switch, label):
+            node.bind("<Button-1>", lambda _e: flip())
+
+    def _import(self, state: RuneState, page: Setup, replace: int | None = None) -> None:
+        self.s.import_runes(state.champ, page, replace)
+        self.screen.redraw()
+
+    def _goes_with(self, box, page: Setup, pady, padx, **where) -> None:
+        items = self._items_of(page)[:4]
+        while sum(len(i.name) for i in items) > (36 if self.screen.narrow else 50):  # what fits in the line
+            items.pop()
         if not items:
             return
-        line = self._line(box, padx=padx, pady=pady)
-        self._label(line, "GOES WITH", "small", "gold").pack(side="left", padx=(0, self.px(8)))
-        for item in items[:4]:
+        line = self._line(box, padx=padx, pady=pady, **where)
+        self._label(line, "Goes with", "small", "gold").pack(side="left", padx=(0, self.px(8)))
+        for item in items:
             photo = self.item_picture(item, 22)
             if photo:
                 Label(line, image=photo, bg=line.cget("bg"), bd=0).pack(side="left")
@@ -123,15 +188,16 @@ class RuneView(CardView):
             return
         runes = self.s.builds.runes
         if advice.others:
-            self._label(box, "OTHER RUNE PAGES", "small", "gold").pack(anchor="w", padx=px(14), pady=(px(10), px(2)))
+            self._label(box, "Other rune pages", "small", "gold").pack(anchor="w", padx=px(14), pady=(px(10), px(2)))
         for page, note in advice.others[:3]:
             card = Frame(box, bg=C["panel"])
             card.pack(anchor="w", fill="x", padx=px(14), pady=(px(4), px(6)))
             line = self._line(card)
             for n, rune in enumerate(runes.by_id[i] for i in page.runes):
-                photo = self.picture(rune, 32 if n == 0 else 22)
-                if photo:
-                    Label(line, image=photo, bg=C["panel"], bd=0).pack(side="left", padx=(0, px(6)))
+                self._rune(line, rune, 34 if n == 0 else 26, TREE_COLORS.get(rune.tree, C["gold"])).pack(side="left", padx=(0, px(6)))
+            there = self.s.importing.state == "done" and self.s.importing.runes == page.perks
+            Button(line, "✓  In League" if there else "Import", lambda p=page: self._import(state, p), font=self.f["small"], bg=C["card"],
+                   fg=C["green"] if there else C["text"], hover=C["hover"], padx=px(10), pady=px(3)).pack(side="left", padx=(px(6), 0))
             names = [runes.by_id[i].name for i in page.runes]
             self._label(card, names[0], "h2").pack(anchor="w")
             self._label(card, ", ".join(names[1:]), "small", wraplength=px(480), justify="left").pack(anchor="w")

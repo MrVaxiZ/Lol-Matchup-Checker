@@ -13,7 +13,7 @@ tk = pytest.importorskip("tkinter")
 from fake_builds import CHAMPIONS, FakeDeepLol, game_data, page, with_builds  # noqa: E402
 from fake_league_client import session  # noqa: E402
 from fake_ugg import make_fetch  # noqa: E402
-from lol_matchup_checker import gui, ingame, live_gui, update_gui  # noqa: E402
+from lol_matchup_checker import gui, ingame, lcu, live_gui, update_gui  # noqa: E402
 from lol_matchup_checker.builds import BuildData, icon_name  # noqa: E402
 from lol_matchup_checker.live import LiveData, parse_session  # noqa: E402
 from lol_matchup_checker.sheet import Button, Frame, Label, Sheet  # noqa: E402
@@ -39,7 +39,7 @@ def look(widget) -> tuple:
     manager = widget.winfo_manager()
     where = {k: str(v) for k, v in getattr(widget, f"{manager}_info")().items() if k != "in"} if manager in ("pack", "grid", "place") else {}
     options = {k: str(widget.cget(k)) for k in widget.keys()}
-    drawn = [(widget.type(i), widget.coords(i), widget.itemcget(i, "fill")) for i in widget.find_all()] if isinstance(widget, tk.Canvas) else []
+    drawn = [(widget.type(i), widget.coords(i), widget.itemcget(i, "image" if widget.type(i) == "image" else "fill")) for i in widget.find_all()] if isinstance(widget, tk.Canvas) else []
     inside = [c for c in widget.winfo_children() if not isinstance(c, tk.Menu)]
     packed = widget.pack_slaves()
     inside.sort(key=lambda c: (packed.index(c) if c in packed else 999, *(int(c.grid_info().get(k, 0)) if c.grid_info() else 0 for k in ("row", "column"))))
@@ -277,7 +277,13 @@ def test_every_change_looks_like_drawn_from_scratch(app):
         lambda: setattr(s, "build_asked", not s.build_asked), lambda: setattr(s, "rune_asked", not s.rune_asked),
         lambda: setattr(s, "behind_asked", not s.behind_asked), lambda: setattr(s, "ban_asked", not s.ban_asked),
         lambda: s.pool(s.lane()[0]).reverse(),
+        *(lambda state=state: setattr(s, "importing", live_gui.Import(state, (s.runes_now().advice.page.perks if ready_page() else ()), (3, "Old")))
+          for state in ("", "busy", "done", "full", "failed")),
     ]
+
+    def ready_page():
+        return s.runes_now() and not isinstance(s.runes_now().advice, str)
+
     for change in settings:  # everything that's needed is loaded before it's compared
         change()
         screen.redraw()
@@ -286,7 +292,7 @@ def test_every_change_looks_like_drawn_from_scratch(app):
             time.sleep(0.02)
     settle(app, lambda: not [f for f in s.data._jobs.values() if not f.done()], 20)
     rnd, seen = random.Random(3), set()
-    for _ in range(70):
+    for _ in range(130):
         change = rnd.choice(settings)
         change()
         for _ in range(3):
@@ -304,8 +310,18 @@ def test_every_change_looks_like_drawn_from_scratch(app):
         fresh = {n: look(sheet.widget) for n, sheet in sheets(app).items()}
         for name in fresh:
             assert not difference(patched[name], fresh[name]), (name, s.phase)
-        seen.add(patched["left"][-1][0][-1][1][-1][0][3]["text"] if patched["left"][-1] and len(patched["left"][-1][0][-1]) > 1 else "")
-    assert len(seen) >= 4, seen
+        seen.add(screen.title_lbl.cget("text"))
+    assert seen == {"Live", "Champ select", "Runes", "In game"}
+
+
+def test_their_damage_is_remembered_during_a_game(app):
+    ready_in_game(app)
+    s = app.live
+    teams = s.build(s.situation()).teams
+    s.their_damage = (s.their_damage[0], (teams.physical - 0.07, teams.ways))  # what's on the screen, a little off by now
+    assert s.build(s.situation()).teams.physical == teams.physical - 0.07
+    s.their_damage = ((1, 2, 3), (0.1, teams.ways))  # other enemies: another game
+    assert s.build(s.situation()).teams.physical == teams.physical
 
 
 def test_trying_a_site_again_keeps_the_build(app):
@@ -319,3 +335,130 @@ def test_trying_a_site_again_keeps_the_build(app):
     app.live_screen.redraw()
     app.root.update()
     assert everything(app.live_screen.left.widget) == before
+
+
+def visible(app) -> str:
+    app.live_screen.redraw()
+    app.root.update()
+    return " | ".join(w.cget("text") for w in everything(app.root) if isinstance(w, tk.Label) and w.winfo_viewable() and w.cget("text"))
+
+
+def test_everything_has_its_place(app):
+    screen, s = app.live_screen, app.live
+    champ_select(app, enemies=(266, 0, 0, 0, 0))
+    text = visible(app)
+    assert screen.setup.winfo_viewable() and "Your best pick vs Aatrox" in text and "Best counters vs Aatrox" in text
+    ours, theirs = (w for w in screen.teams.widget.winfo_children())
+    ours, theirs = sorted((ours, theirs), key=lambda w: w.winfo_rootx())
+    for top, below in ((ours, screen.left.widget), (theirs, screen.side)):  # the cards of both rows line up
+        assert abs(top.winfo_rootx() - below.winfo_rootx()) <= 1 and abs(top.winfo_width() - below.winfo_width()) <= 2
+    in_game(app, 300)
+    text = visible(app)
+    assert not screen.setup.winfo_viewable() and "What to build" in text and "Buy now" in text and "+ add" not in text
+    s.phase, s.draft, s.game = "None", None, None
+    text = visible(app)
+    assert screen.setup.winfo_viewable() and not screen.side.winfo_viewable() and not screen.teams.widget.winfo_viewable()
+    assert "Ready for champ select" in text
+
+
+def test_a_big_pool_leaves_room_to_add_one(app):
+    screen, pool = app.live_screen, app.live.pool(live_gui.Lane.TOP)
+    before = list(pool)
+    app.live.phase, app.live.draft, app.live.game = "None", None, None
+    pool.extend(n for n in ("Garen", "Aatrox", "Yorick", "Mordekaiser", "Heimerdinger", "Aurelion Sol", "Nunu & Willump") if n not in pool)
+    visible(app)
+    entry = next(w for w in everything(screen.setup) if isinstance(w, tk.Entry) and w.get() == "+ add a champion")
+    assert entry.winfo_rootx() + entry.winfo_width() < app.root.winfo_rootx() + app.root.winfo_width()
+    pool[:] = before
+
+
+def test_options_window(app):
+    from lol_matchup_checker.options_gui import OptionsWindow, Switch
+    s = app.live
+    s.ban_asked = False
+    window = OptionsWindow(app)
+    app.root.update()
+    switches = [w for w in everything(window.top) if isinstance(w, Switch)]
+    assert len(switches) == 10 and [c["name"] for c, _b in window.likes] == s.pool(s.lane()[0])
+    switches[0].event_generate("<Button-1>")
+    app.root.update()
+    assert not s.ban_tips.get() and s.ban_asked and app.settings.data["live"]["ban_tips"] is False  # saved, and no need to ask
+    switches[0].event_generate("<Button-1>")
+    window.top.destroy()
+    s.on_top.set(True)  # the switches are gone, the settings aren't
+    s.on_top.set(False)
+    assert s.ban_tips.get()
+
+
+def test_runes_go_into_league(app, tmp_path):
+    """By a click, and by itself if that's switched on: once per champ select, and not again after you change them."""
+    from fake_league_client import FakeLeagueClient, rune_page
+    s, screen = app.live, app.live_screen
+    ready_in_game(app)
+    client = FakeLeagueClient().start()
+    client.max_pages = 9
+
+    def draft_starts(*a, **kw):
+        s.handle("phase", "Lobby", 0.0)
+        s.handle("phase", "ChampSelect", 0.0)
+        champ_select(app, *a, **kw)
+
+    def news():  # what the client's own news does
+        s.q.put(("status", "connected", 0.0))
+        settle(app, lambda: s.q.empty() and s.importing.state != "busy")
+        screen.redraw()
+        app.root.update()
+
+    def click(text):
+        next(w for w in everything(screen.left.widget) if isinstance(w, tk.Label) and text in w.cget("text")).event_generate("<Button-1>")
+        settle(app, lambda: s.importing.state != "busy")
+        screen.redraw()
+        app.root.update()
+
+    def shown():
+        return [w.cget("text") for w in everything(screen.left.widget) if isinstance(w, tk.Label)]
+
+    try:
+        s.watcher.creds, s.watcher.connected = lcu.parse_lockfile(client.write_lockfile(tmp_path).read_text()), True
+        draft_starts(LOCKED)
+        news()
+        assert not client.writes  # never without being asked
+        click("Import into League")
+        page = s.rune_state().advice.page
+        assert client.pages[-1]["name"] == "LMC Darius" and tuple(client.pages[-1]["selectedPerkIds"]) == page.perks and len(page.perks) == 9
+        assert "✓  In League" in shown() and "Import into League" not in shown()
+
+        client.pages, client.writes = [], []
+        click("Always import")
+        news()
+        assert s.rune_import.get() and app.settings.data["live"]["rune_import"] is True
+        assert not client.writes  # that page was imported a moment ago
+        draft_starts()  # not locked in yet
+        news()
+        assert not client.writes
+        champ_select(app, LOCKED)
+        news()
+        assert [p["name"] for p in client.pages] == ["LMC Darius"] and "✓  In League" in shown()
+        client.writes = []
+        champ_select(app, LOCKED, (266, 0, 0, 0, 0))
+        news()
+        assert not client.writes  # someone else picked: yours stay as they are, changed by hand or not
+        s.set_like(122, "mid:raidergo", "RaiderGO")
+        settle(app, lambda: s.builds.ready(122, "mid:raidergo"))
+        news()
+        assert tuple(client.pages[-1]["selectedPerkIds"]) == s.rune_state().advice.page.perks and len(client.pages) == 1
+
+        client.pages, client.max_pages, client.writes = [rune_page(7, "My own", current=True)], 1, []
+        draft_starts(LOCKED)
+        news()
+        assert not client.writes and any("Replace \"My own\"?" in t for t in shown())
+        click("Replace it")
+        assert [p["name"] for p in client.pages] == ["LMC Darius"]
+        client.stop()
+        s.handle("phase", "GameStart", 0.0)
+        news()
+        assert not s.rune_state()
+    finally:
+        s.rune_import.set(False)
+        s.watcher.creds, s.watcher.connected = None, False
+        s.set_like(122, "", "")

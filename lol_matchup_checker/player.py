@@ -108,9 +108,10 @@ def team_gaps(others: list[dict], pool: list[dict]) -> list[tuple[str, list[str]
 
 
 # Riot's ratings are missing or misleading for these (e.g. Gwen counts as physical, Bel'Veth as magic)
-REAL_DAMAGE = {**dict.fromkeys(("Akshan", "Bel'Veth", "Gnar", "Nasus", "Qiyana"), "physical"),
+REAL_DAMAGE = {**dict.fromkeys(("Akshan", "Bel'Veth", "Gnar", "K'Sante", "Nasus", "Qiyana"), "physical"),
                **dict.fromkeys(("Diana", "Elise", "Fizz", "Gwen", "Hwei", "Kayle", "Kennen", "Seraphine", "Twisted Fate", "Vex"), "magic"),
-               **dict.fromkeys(("Shyvana", "Udyr", "Jax", "Volibear", "Warwick", "Corki", "Kai'Sa"), "mixed")}
+               **dict.fromkeys(("Shyvana", "Udyr", "Jax", "Volibear", "Warwick", "Corki", "Kai'Sa", "Kog'Maw", "Ornn"),
+                               "mixed")}
 
 
 def damage(champ: dict) -> str:
