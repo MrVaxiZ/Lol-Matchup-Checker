@@ -23,6 +23,7 @@ from .player import team_gaps
 from .builds import Behind, Build, BuildData, Fighter, Situation, is_behind
 from .deeplol import SERVERS
 from .ingame import Game, GameWatcher
+from . import tips
 from .build_gui import BuildView
 from .rune_gui import RuneState, RuneView
 from .rune_page import Full, put
@@ -157,6 +158,8 @@ class LiveState:
         self.behind_asked = bool(live.get("behind_asked"))
         self.spell_timers = tk.BooleanVar(value=bool(live.get("spell_timers", False)))  # click a summoner spell to time it
         self.timers: dict[tuple[str, str], int] = {}  # (whose, summoner spell) -> when it's back, on the game's clock
+        self.advice_tips = tk.BooleanVar(value=bool(live.get("advice_tips", True)))
+        self.advice_asked = bool(live.get("advice_asked", False))
         self.was_behind = False  # the lane opponent was ahead a moment ago
         self.their_damage: tuple | None = None  # (enemies, (share of physical damage, each one's mix)) a moment ago
         self.build_asked = bool(live.get("build_asked", False))
@@ -167,7 +170,8 @@ class LiveState:
         self.imported_for: tuple | None = None  # (champion, chosen player, role) of the page that was imported by itself
         self.region = str(live.get("region") or "EUW")
         self.typed: list[list[str]] = [list(p) for p in live.get("typed") or []]  # players you typed in: [key, name]
-        self.like: dict[str, list[str]] = dict(live.get("like") or {})  # champion -> the player to build like: [key, name]
+        # champion -> the player to build like: [key, name]. ("All pros" was saved as if it were a player's key)
+        self.like: dict[str, list[str]] = {c: list(p) for c, p in (live.get("like") or {}).items() if ":" in p[0]}
         self.ban_asked = bool(live.get("ban_asked", False))  # the "keep it or never show it again?" question
         self.ensure_data()
 
@@ -179,7 +183,9 @@ class LiveState:
                                      "ban_tips": self.ban_tips.get(), "ban_asked": self.ban_asked,
                                      "team_tips": self.team_tips.get(), "build_tips": self.build_tips.get(),
                                      "build_asked": self.build_asked, "behind_tips": self.behind_tips.get(),
-                                     "behind_asked": self.behind_asked, "rune_tips": self.rune_tips.get(),
+                                     "behind_asked": self.behind_asked,
+                                     "advice_tips": self.advice_tips.get(), "advice_asked": self.advice_asked,
+                                     "rune_tips": self.rune_tips.get(),
                                      "rune_asked": self.rune_asked, "rune_import": self.rune_import.get(), "spell_timers": self.spell_timers.get(), "like": self.like, "region": self.region,
                                      "typed": self.typed})
 
@@ -294,7 +300,7 @@ class LiveState:
         if key:
             self.like[self.name(cid)] = [key, name]
             if key.startswith("riot:"):
-                self.typed[:] = [[key, name]] + [p for p in self.typed if p[0] != key][:19]
+                self.typed[:] = [[key, name]] + [p for p in self.typed if p[0].lower() != key.lower()][:19]
         else:
             self.like.pop(self.name(cid), None)
         self.save()
@@ -459,7 +465,8 @@ class LiveState:
 
             enemies = team(game.enemies)
             return Situation(Fighter(me, game.me.items, spells=game.me.spells), game.me.lane or lane or self.lane()[0], team(game.allies),
-                             enemies, game.gold, game.seconds, game.me.keystone, self.behind(game), self.shown_damage(enemies))
+                             enemies, game.gold, game.seconds, game.me.keystone, self.behind(game), game.me.runes,
+                             self.shown_damage(enemies))
         if draft and draft.me and draft.me.champion in self.builds.champions:
             by_key = self.builds.champions
             return Situation(Fighter(by_key[draft.me.champion], spells=draft.me.spells), lane or self.lane()[0],
@@ -484,15 +491,17 @@ class LiveState:
             self.builds.prefetch_damage(f.champ["key"])
         like = self.like_for(cid)
         build = self.builds.suggest(s, like)
+        if build and s.gold is not None and self.advice_tips.get():
+            build.advice, build.watch = tips.to_buy(s, build, self.builds.items), tips.to_watch(s, build, self.builds.items)
         if build and s.gold is not None:
             self.their_damage = _champions(s.enemies), (build.teams.physical, build.teams.mixes)
         return build or ("failed" if self.builds.gave_up(cid, like[0]) else "loading")
 
     def option_changed(self, var: tk.BooleanVar) -> None:
         """Switched by hand: no need to ask about it any more."""
-        for tips, asked in ((self.ban_tips, "ban_asked"), (self.build_tips, "build_asked"), (self.behind_tips, "behind_asked"),
+        for switch, asked in ((self.ban_tips, "ban_asked"), (self.build_tips, "build_asked"), (self.behind_tips, "behind_asked"), (self.advice_tips, "advice_asked"),
                             (self.rune_tips, "rune_asked")):
-            if var is tips:
+            if var is switch:
                 setattr(self, asked, True)
         self.app.root.attributes("-topmost", self.on_top.get())
         self.save()
@@ -813,13 +822,15 @@ class LiveScreen:
         for old in parent.winfo_children() if isinstance(parent, FlatButton) else ():
             old.destroy()
         menu = self.app.menu(parent)
-        var = menu.chosen = tk.StringVar(menu, value=s.like_for(cid)[0])
+        everyone = "all pros"  # not "": then Tk uses the entry's label instead
+        var = menu.chosen = tk.StringVar(menu, value=s.like_for(cid)[0] or everyone)
         players = s.builds.players(cid)
         names = {p.key: p.name for p in players}
         icons, size = self.app.icons, self.px(16)
 
         def pick() -> None:
-            s.set_like(cid, var.get(), names.get(var.get(), s.like_for(cid)[1]))
+            key = "" if var.get() == everyone else var.get()
+            s.set_like(cid, key, names.get(key, s.like_for(cid)[1]) if key else "")
             self.redraw()
             changed()
 
@@ -827,11 +838,11 @@ class LiveScreen:
             menu.add_radiobutton(label="   " + label, variable=var, value=key, command=pick,
                                  image=icons.badge(status, size) or icons.blank(size), compound="left")
 
-        menu.add_radiobutton(label="All pros", variable=var, value="", command=pick)
+        menu.add_radiobutton(label="All pros", variable=var, value=everyone, command=pick)
         menu.add_separator()
         current, name = s.like_for(cid)
         if current and current not in names:
-            add(name, current, s.status_of(cid))
+            add(name + (f"#{current.rpartition('#')[2]}" if current.startswith("riot:") else ""), current, s.status_of(cid))
         for p in players[:15]:  # only who plays this champion
             add(f"{p.shown}   ·   {p.games:,} game{'s' if p.games > 1 else ''}", p.key, p.status)
         menu.add_separator()
@@ -910,6 +921,12 @@ class LiveScreen:
     def keep_builds(self, keep: bool) -> None:
         self.s.build_asked = True
         self.s.build_tips.set(keep)
+        self.s.save()
+        self.redraw()
+
+    def keep_advice(self, keep: bool) -> None:
+        self.s.advice_asked = True
+        self.s.advice_tips.set(keep)
         self.s.save()
         self.redraw()
 

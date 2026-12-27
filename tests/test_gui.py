@@ -133,6 +133,9 @@ def test_chosen_players_are_remembered(tmp_path):
         s.app.settings.save(False)  # "remember my picks" is off: that's about the other screen
         s = start()
         assert s.like_for(122) == ("mid:raidergo", "RaiderGO") and s.like_for(60) == ("riot:EUW1:Some One#EUW", "Some One")
+        s.like["Jinx"] = ["All pros", "NAgurin"]  # how "All pros" used to be saved
+        s.save()
+        s = start()
         assert s.like_for(222) == ("", "") and s.typed == [["riot:EUW1:Some One#EUW", "Some One"]]
     finally:
         root.destroy()

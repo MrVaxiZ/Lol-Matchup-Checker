@@ -285,7 +285,8 @@ def game_data(me: str, allies: list[tuple], enemies: list[tuple], gold: float = 
                 "items": [{"itemID": ITEM[i], "displayName": i, "slot": k, "count": 1, "price": 1} for k, i in enumerate(items)]}
     players = [player("ORDER", n, *p) for n, p in enumerate(allies)] + [player("CHAOS", n, *p) for n, p in enumerate(enemies)]
     mine = next(p for p in players if p["rawChampionName"].endswith("_" + CHAMP[me]["id"]))
-    return {"activePlayer": {"riotId": mine["riotId"], "summonerName": mine["summonerName"], "currentGold": gold, "level": mine["level"]},
+    return {"activePlayer": {"riotId": mine["riotId"], "summonerName": mine["summonerName"], "currentGold": gold, "level": mine["level"],
+                             "fullRunes": {"generalRunes": [{"displayName": n, "id": RUNE[n]} for n in (keystone, "Triumph", "Second Wind")]}},
             "allPlayers": players, "events": {"Events": []},
             "gameData": {"gameMode": "CLASSIC", "gameTime": seconds, "mapNumber": map_number, "mapName": f"Map{map_number}"}}
 

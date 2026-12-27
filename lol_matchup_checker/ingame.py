@@ -35,6 +35,7 @@ class GamePlayer:
     level: int = 0
     spells: tuple[str, ...] = ()  # summoner spells; one that was upgraded has a "+" after it
     trees: tuple[int, ...] = ()  # both rune trees (of the runes themselves, the game only shows the keystone)
+    runes: tuple[int, ...] = ()  # all of them, only known for you
     earned: int = 0  # gold from minions, kills and assists, roughly (the game only shows your own gold)
 
 
@@ -88,6 +89,7 @@ def read_game(raw) -> Game | None:
         if int(info.get("mapNumber", 0)) != SUMMONERS_RIFT:
             return None
         ids = {active.get("riotId"), active.get("summonerName")} - {None, ""}
+        mine = tuple(int(x["id"]) for x in (active.get("fullRunes") or {}).get("generalRunes") or () if x.get("id"))
         players = []
         for p in raw["allPlayers"]:
             champion = str(p.get("rawChampionName") or "").rsplit("displayname_", 1)[-1] or str(p.get("championName", ""))
@@ -100,6 +102,7 @@ def read_game(raw) -> Game | None:
                                                       int(p.get("level") or 0), _spells(p.get("summonerSpells")),
                                                       tuple(int(t["id"]) for k in ("primaryRuneTree", "secondaryRuneTree")
                                                             if (t := (p.get("runes") or {}).get(k)) and t.get("id")),
+                                                      mine if ids & {p.get("riotId"), p.get("summonerName")} else (),
                                                       _earned(p.get("scores")))))
         team = next(t for t, p in players if p.me)
         return Game([p for t, p in players if t == team], [p for t, p in players if t != team],

@@ -6,10 +6,12 @@ import random
 import time
 from dataclasses import replace
 
+from pathlib import Path
+
 import pytest
 
 from lol_matchup_checker import ingame
-from lol_matchup_checker.builds import (Behind, BuildData, Fighter, Items, Situation, is_behind, damage_mix, read_abilities, read_damage, read_overview, read_probuilds, read_teams,
+from lol_matchup_checker.builds import (champion_of, labels, Behind, BuildData, Fighter, Items, Situation, is_behind, damage_mix, read_abilities, read_damage, read_overview, read_probuilds, read_teams,
                                         suggest)
 from lol_matchup_checker.data import Lane
 from lol_matchup_checker.deeplol import Account, People
@@ -436,7 +438,7 @@ def test_names_saved_wrong_are_read_again(deeplol):
     cid = loaded_like(b, like)
     wait(lambda: b.streamers and cid in b.mid)
     assert ("euwxyz", "EUWXYZ") in b.streamers
-    for file in ("streamers.json", f"mid_{cid}.json"):  # what the first version saved
+    for file in ("streamers.json", f"mid2_{cid}.json"):  # what the first version saved
         path = b.live.dir / file
         text = path.read_text(encoding="utf-8")
         assert "EUWXYZ" in text
@@ -843,3 +845,44 @@ def test_watcher_says_when_the_game_stops_answering(monkeypatch):
     finally:
         w.stop()
         server.server.shutdown()
+
+
+KAYLES = [("Kayle", Lane.TOP), ("Ekko", Lane.JG), ("Kayle", Lane.MID), ("Miss Fortune", Lane.ADC), ("Lulu", Lane.SUP)]
+
+
+def test_a_champion_can_be_there_twice():
+    team = [Fighter(CHAMP[n], lane=lane) for n, lane in KAYLES]
+    t = read_teams(Situation(fighter("Darius"), Lane.TOP, [], team), ITEMS)
+    assert list(t.mixes) == ["Kayle (Top)", "Ekko", "Kayle (Mid)", "Miss Fortune", "Lulu"]
+    one = read_teams(Situation(fighter("Darius"), Lane.TOP, [], team[1:]), ITEMS)
+    assert t.physical < one.physical and t.total.ap > one.total.ap  # both of them count
+    assert labels([Fighter(CHAMP["Kayle"]), Fighter(CHAMP["Kayle"])]) == ["Kayle (1)", "Kayle (2)"] and champion_of("Kayle (Mid)") == "Kayle"
+
+
+def test_mostly_one_kind_of_damage_decides_and_is_said():
+    def against(*enemies):
+        data = read_probuilds(probuilds_page("Darius"), ITEMS), read_overview(overview("Darius", ROLE_KEY["Darius"]), LANE["Darius"], "17")
+        return suggest(Situation(fighter("Darius"), Lane.TOP, [fighter("Lee Sin")], [Fighter(CHAMP[n]) for n in enemies], 500, 600.0), ITEMS, *data)
+    ap = against("Kayle", "Ekko", "Kayle", "Miss Fortune", "Lulu")
+    assert ap.teams.mostly() == ("AP", 4)
+    why = {r.item.name: r.why for r in ap.rows}
+    assert "Mercury's Treads" in why and "Plated Steelcaps" not in why
+    assert "good against magic damage" in why["Mercury's Treads"]
+    assert not any("against physical" in w for r in ap.rows for w in r.why)
+    ad = against("Zed", "Lee Sin", "Jinx", "Darius", "Lulu")
+    assert ad.teams.mostly() == ("AD", 4) and "Plated Steelcaps" in [r.item.name for r in ad.rows]
+    assert against("Zed", "Ahri", "Jinx", "Lulu", "Garen").teams.mostly() == ("", 0)  # a normal team: nothing to say
+
+
+def test_numbers_of_games_on_the_real_page():
+    """MID.GG's page of Jarvan IV: the first version took "34,268 ranked games" for a streamer's."""
+    page_ = (Path(__file__).parent / "fixtures" / "mid_jarvan.html").read_text(encoding="utf-8")
+    assert read_mid(page_, RUNES, ITEMS).players == [("agurin", "agurin", 188), ("clid", "Clid", 76), ("gryffinn", "Gryffinn", 23),
+                                                      ("jankos", "Jankos", 21), ("lol_nemesis", "lol_nemesis", 7)]
+
+
+def test_the_same_account_only_once(loaded):
+    b, cid = loaded()
+    b.typed = [["riot:EUW1:Some One#EUW", "Some One"], ["riot:EUW1:some one#euw", "some one"]]
+    b._typed_games = lambda key, champion: 16
+    assert [p.shown for p in b.players(cid) if p.key.startswith("riot:")] == ["Some One#EUW"]

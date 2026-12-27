@@ -57,6 +57,7 @@ class OptionsWindow:
             for label, var in (("Champions to ban", s.ban_tips), ("What your team still needs", s.team_tips), ("Runes after you lock in", s.rune_tips),
                                ("Always import those runes into League", s.rune_import),
                                ("Items during the game", s.build_tips), ("Safer items when you're behind", s.behind_tips),
+                               ("Advice for the running game", s.advice_tips),
                                ("Timer when you click a summoner spell", s.spell_timers)):
                 self._switch(left, label, var, lambda v=var: self._changed(v))
         self._section(left, "Window")

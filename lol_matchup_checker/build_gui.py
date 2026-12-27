@@ -5,11 +5,12 @@ from __future__ import annotations
 import tkinter as tk
 from collections import Counter
 
-from .builds import HIDDEN_TRUE, Build, Item, Mix, Situation, Source, Teams, ability_name, icon_name
+from .builds import HIDDEN_TRUE, Build, Item, Mix, Situation, Source, Teams, ability_name, champion_of, icon_name, labels
 from .data import Lane
 from .gui import C, Popup, champion_slug
 from .live import SPELL_NAMES
 from .sheet import Button, Drawing, Frame, Label, Node, paints
+from .tips import cuts_healing
 
 DAMAGE = {"AD": ("#ee8a5c", "#c1602f"), "AP": ("#7ea8f8", "#3f6fc4"), "TD": ("#f0f2f5", "#d5dae1"),  # text, bar
           "hybrid": ("#c9a2f2", "#8d63c0")}
@@ -80,15 +81,15 @@ class BuildView(CardView):
         """Changes when there's something new to draw."""
         s = self.s
         cid = situation.me.champ["key"]
-        base = (s.build_asked, s.behind_asked, s.like_for(cid), s.status_of(cid), tuple(f.champ["name"] for f in situation.allies + situation.enemies),
+        base = (s.build_asked, s.behind_asked, s.advice_asked, s.like_for(cid), s.status_of(cid), tuple(f.champ["name"] for f in situation.allies + situation.enemies),
                 s.app.rank_text(),
-                tuple(sorted(s.builds.failed)), self.screen.narrow)
+                tuple(sorted(s.builds.failed)), self.screen.narrow, self.screen.room > 12)
         if not isinstance(state, Build):
             return base + (state,)
         shown = [r.item for r in state.rows] + state.start + state.buy_now
         b = state.behind
         return base + (b and (b.champ["name"], b.gold, b.levels, tuple(i.id for i in state.usual)), tuple((r.item.id, r.owned, *r.why) for r in state.rows), state.missing_gold, state.pro_games, state.keystone, state.like,
-                       tuple(i.id for i in state.start + state.buy_now), str(state.teams), tuple(f.champ["key"] in s.builds.abilities for f in situation.enemies),
+                       tuple(i.id for i in state.start + state.buy_now), str(state.teams), str(state.advice), str(state.watch), tuple(f.champ["key"] in s.builds.abilities for f in situation.enemies),
                        tuple(bool(self.item_picture(i, 32)) for i in shown))
 
     # ---- top: both teams
@@ -96,7 +97,11 @@ class BuildView(CardView):
     @staticmethod
     def _whose(fighter, situation: Situation) -> str:
         """Whose summoner spell it is, for the timers. Your own are on your screen anyway."""
-        return "" if fighter is situation.me else ("enemy " if any(f is fighter for f in situation.enemies) else "ally ") + fighter.champ["name"]
+        for side, team in (("enemy", situation.enemies), ("ally", situation.allies)):
+            for f, label in zip(team, labels(team)):
+                if f is fighter:
+                    return f"{side} {label}"
+        return ""
 
     def teams_key(self, situation: Situation) -> tuple:
         s, everyone = self.s, [situation.me, *situation.allies, *situation.enemies]
@@ -163,11 +168,21 @@ class BuildView(CardView):
             self.screen.ask(box, "This is a build suggestion.", self.screen.keep_builds)
         elif state.behind and not s.behind_asked and state.usual != [r.item for r in state.rows if not r.owned]:
             self.screen.ask(box, "Safer items, as you're behind.", self.screen.keep_behind)
+        elif state.advice + state.watch and not s.advice_asked:
+            self.screen.ask(box, "This is advice for this game.", self.screen.keep_advice)
         if state.behind:
             self._behind(box, state)
+        self._advice(box, state.advice[:(2 if self.screen.room > 12 else 1) - bool(state.behind)])
         if state.next:
             self._next(box, state, next(row for row in state.rows if row.item.id == state.next.id))
         self._then(box, state)
+
+    def _advice(self, box, tips: list) -> None:
+        px, roomy = self.px, self.screen.room > 12
+        for tip in tips:
+            self._label(box, tip.title, "cell", "yellow").pack(anchor="w", padx=px(14), pady=(0, 0 if roomy and tip.more else px(5 if roomy else 2)))
+            if roomy and tip.more:
+                self._label(box, tip.more, "small", "muted").pack(anchor="w", padx=px(14), pady=(0, px(7)))
 
     def _next(self, box, state: Build, row) -> None:
         """What to buy now, bigger than the rest: that's what you look for between two fights."""
@@ -285,12 +300,11 @@ class BuildView(CardView):
         self._label(grid, "All together", "h2").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, px(6)))
         self._damage(grid, t.total, 8, None, t).grid(row=0, column=2, sticky="we", pady=(0, px(6)))
         lanes = list(Lane)
-        enemies = situation.enemies
-        if all(f.lane in lanes for f in enemies):  # the same order as above, under "Enemy team"
-            enemies = sorted(enemies, key=lambda f: lanes.index(f.lane))
+        enemies = list(zip(situation.enemies, labels(situation.enemies)))
+        if all(f.lane in lanes for f, _label in enemies):  # the same order as above, under "Enemy team"
+            enemies.sort(key=lambda e: lanes.index(e[0].lane))
         sturdy = {*t.armored, *t.resistant, *t.healthy}
-        for r, champ in enumerate((f.champ for f in enemies if f.champ["name"] in t.mixes), start=1):
-            name = champ["name"]
+        for r, name in enumerate((label for _f, label in enemies if label in t.mixes), start=1):
             for sources in t.sources.get(name, {}).values():  # so the pictures are there when you point at a number
                 for source in sources:
                     self._source(source)
@@ -298,7 +312,7 @@ class BuildView(CardView):
             way = t.going.get(name) or ("AD" if p >= 0.6 else "AP" if p <= 0.4 else "hybrid")
             tile = Frame(grid, bg=DAMAGE[way][1], padx=px(2), pady=px(2))
             tile.grid(row=r, column=0, sticky="w", pady=px(3))
-            photo = self.app.icons.get(name, px(32))
+            photo = self.app.icons.get(champion_of(name), px(32))
             Label(tile, image=photo or self.app.icons.blank(px(32)), bg=C["panel"], bd=0).pack()
             who = Frame(grid, bg=C["panel"])
             who.grid(row=r, column=1, sticky="w", padx=(px(8), px(14)))
@@ -309,16 +323,21 @@ class BuildView(CardView):
                 self._label(who, " · ".join(what), "small", "muted").pack(anchor="w")
             self._damage(grid, t.mixes[name], 5, name, t).grid(row=r, column=2, sticky="we")
         notes = []
-        if t.healers and not t.we_have_wounds:
+        if t.healers and cuts_healing(situation.me.items, self.s.builds.items):
+            notes.append(("You already cut their healing.", "muted"))
+        elif t.healers and not t.we_have_wounds:
             notes.append(("Nobody on your team cuts their healing yet.", "yellow"))
         elif t.healers:
             notes.append((f"{t.we_have_wounds} already cuts their healing.", "muted"))
+        if any("nobody on your team cuts it" in tip.title for tip in state.advice[:2 if self.screen.room > 12 else 1]):
+            notes.clear()  # it's said on the left
+        notes += [(tip.title, "yellow") for tip in state.watch]
         lack = [x for x in ("" if t.we_have_tank else "no tank besides you" if self._i_am_tank(situation) else "no tank",
                             f"hardly any {t.we_lack} damage" if t.we_lack else "") if x]
         if lack:
             notes.append((f"Your team has {' and '.join(lack)}.", "muted"))
-        for n, (text, color) in enumerate(notes):
-            self._label(box, text, "body", color).pack(anchor="w", padx=px(14), pady=(px(10 if n == 0 else 2), 0))
+        for n, (text, color) in enumerate(notes[:5 if self.screen.room > 12 else 2]):
+            self._label(box, text, "small" if color == "yellow" else "body", color, wraplength=px(420 if self.screen.narrow else 530), justify="left").pack(anchor="w", padx=px(14), pady=(px(10 if n == 0 else 2), 0))
         self.failures(box, situation.me.champ)
 
     def _notice(self, box, going: dict[str, str]) -> None:
@@ -330,7 +349,7 @@ class BuildView(CardView):
         Frame(line, bg=DAMAGE[first][1], width=px(4)).pack(side="left", fill="y")
         self._label(line, "Notice!", "cell", "gold").pack(side="left", padx=(px(10), px(6)), pady=px(7))
         for name, way in list(going.items())[:2 if self.screen.narrow else 3]:
-            photo = self.app.icons.get(name, px(20))
+            photo = self.app.icons.get(champion_of(name), px(20))
             if photo:
                 Label(line, image=photo, bg=C["card"], bd=0).pack(side="left", padx=(px(4), px(5)))
             self._label(line, f"{name} goes", "cell").pack(side="left")
@@ -421,8 +440,8 @@ class BuildView(CardView):
         else:
             title = f"Who deals {KINDS[kind]}"
             shares = sorted(((m.percent().get(kind, 0), who) for who, m in teams.mixes.items() if m.source == "games"), reverse=True)
-            rows = [(who, "", who, f"{share}%") for share, who in shares if share]
-            rows += [(who, "", who, "mostly") for who, m in teams.mixes.items() if m.source != "games" and (
+            rows = [(champion_of(who), "", who, f"{share}%") for share, who in shares if share]
+            rows += [(champion_of(who), "", who, "mostly") for who, m in teams.mixes.items() if m.source != "games" and (
                 m.physical >= 0.65 if kind == "AD" else m.physical <= 0.35 if kind == "AP" else False)]
             notes = ["of their own damage"]
 

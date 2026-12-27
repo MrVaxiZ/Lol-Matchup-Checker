@@ -378,6 +378,7 @@ class Situation:
     seconds: float = 0.0
     keystone: int = 0  # the one you're playing, 0 if not known yet
     behind: Behind | None = None
+    my_runes: tuple[int, ...] = ()  # all of them, () if not known
     shown: tuple[float, dict[str, Mix]] | None = None  # Teams.physical and .mixes a moment ago
     dealt: dict[int, Mix] = field(default_factory=dict)  # champion -> what its damage usually consists of (LoLalytics)
     abilities: dict[int, list[Ability]] = field(default_factory=dict)
@@ -400,6 +401,15 @@ class Teams:
     we_lack: str  # "magic", "physical" or ""
     mixes: dict[str, Mix] = field(default_factory=dict)  # enemy -> what their damage consists of
     sources: dict[str, dict[str, list[Source]]] = field(default_factory=dict)  # enemy -> "AP" -> what deals it, in this game
+    def mostly(self) -> tuple[str, int]:
+        """("AP", 4) if nearly all of them deal mostly that, else ("", 0)."""
+        ap, ad = (sum(m.physical <= 0.4 for m in self.mixes.values()), sum(m.physical >= 0.6 for m in self.mixes.values()))
+        if max(ap, ad) < 4:
+            return "", 0
+        if ap > ad and self.physical <= 0.5:
+            return "AP", ap
+        return ("AD", ad) if ad > ap and self.physical >= 0.5 else ("", 0)
+
     going: dict[str, str] = field(default_factory=dict)  # enemy -> "AD", "AP" or "hybrid", if that's worth saying
     total: Mix = Mix(0.5, 0.5)  # their damage, all together
 
@@ -475,7 +485,7 @@ def damage_mix(champ: dict, ids: list[int], items: Items, dealt: dict[int, Mix])
     side = "AD" if p >= 0.65 else "AP" if p <= 0.35 else ""
     if not way or way == side or not side and champ["id"] not in FLEXIBLE:
         return base, ""
-    p = {"AD": (1 + p) / 2, "AP": 0.35 * p, "hybrid": 0.35 + 0.3 * p}[way]  # AP still attacks, AD still has the same abilities
+    p = {"AD": max(0.67, (1 + p) / 2), "AP": min(0.33, 0.35 * p), "hybrid": 0.35 + 0.3 * p}[way]  # AP still attacks, AD still has the same abilities
     return Mix((1 - base.td) * p, (1 - base.td) * (1 - p), base.td, "items" if base.source == "games" else "guess", base.amount), way
 
 
@@ -521,6 +531,22 @@ def _way(physical: float) -> str:
     return "physical" if physical >= 0.65 else "magic" if physical <= 0.35 else "mixed"
 
 
+def labels(fighters: list[Fighter]) -> list[str]:
+    """Their names. With the role if a champion is there twice, which not every kind of game forbids: "Kayle (Mid)"."""
+    count, out = Counter(f.champ["name"] for f in fighters), []
+    for n, f in enumerate(fighters, start=1):
+        name = f.champ["name"]
+        if count[name] > 1:
+            role = ("ADC" if f.lane == Lane.ADC else f.lane.value.title()) if f.lane else str(n)
+            name = f"{name} ({role})" if f"{name} ({role})" not in out else f"{name} ({n})"
+        out.append(name)
+    return out
+
+
+def champion_of(label: str) -> str:
+    return label.partition(" (")[0]
+
+
 def _together(mixes: list[Mix]) -> Mix:
     """Everyone's average damage added up."""
     if any(m.source == "guess" or not m.amount for m in mixes):
@@ -536,8 +562,8 @@ def read_teams(s: Situation, items: Items) -> Teams:
     average = sum(worth) / len(worth) if worth else 0
     phys = total = 0.0
     t = Teams(0.5, [], [], [], [], [], [], [], [], is_tank(s.me.champ), "", "")
-    for f, gold in zip(s.enemies, worth):
-        name, cid, owned = f.champ["name"], f.champ["id"], [i for c in f.items if (i := items.by_id.get(c))]
+    for f, name, gold in zip(s.enemies, labels(s.enemies), worth):
+        cid, owned = f.champ["id"], [i for c in f.items if (i := items.by_id.get(c))]
         done = items.finished(f.items)
         mix, way = damage_mix(f.champ, f.items, items, s.dealt)
         if way:
@@ -598,17 +624,23 @@ def _names(names: list[str]) -> str:
     return ", ".join(names[:-1]) + (" and " if len(names) > 1 else "") + names[-1]
 
 
+def _protection(share: float) -> float:
+    """What armor or magic resist is worth against this share of the enemies' damage: -0.75 to 0.75."""
+    return max(-0.75, min(0.75, (share - 0.5) * 2.7))
+
+
 def fits(item: Item, t: Teams) -> list[tuple[float, str]]:
     """How well an item fits this game: [(bonus, why)]. Bonuses are about -0.6 to 0.9; a malus has no text."""
     out: list[tuple[float, str]] = []
     armor, mr = item.stats[2] >= 20, item.stats[3] >= 20
     phys, magic = t.physical, 1 - t.physical
+    kind, _many = t.mostly()
     if armor and mr:
         out.append((0.1, ""))
     elif armor:
-        out.append(((phys - 0.5) * 1.8, "good against physical damage" if phys >= 0.6 else ""))
+        out.append((_protection(phys), "good against physical damage" if phys >= 0.6 or kind == "AD" else ""))
     elif mr:
-        out.append(((magic - 0.5) * 1.8, "good against magic damage" if magic >= 0.6 else ""))
+        out.append((_protection(magic), "good against magic damage" if magic >= 0.6 or kind == "AP" else ""))
     if "wounds" in item.does:
         if not t.healers:
             out.append((-0.6, ""))
@@ -691,6 +723,8 @@ class Build:
     missing_gold: int | None = None
     buy_now: list[Item] = field(default_factory=list)
     behind: Behind | None = None  # the next items are for catching up with this opponent
+    advice: list = field(default_factory=list)  # tips.py: what else to buy
+    watch: list = field(default_factory=list)  # and what to watch out for
     usual: list[Item] = field(default_factory=list)  # behind: what you'd build next if you weren't
 
 
@@ -1028,7 +1062,7 @@ class BuildData:
                 add(f"pro:{name}", name, n, "Pro")
         for slug, name, n in self.mid[cid].players if cid in self.mid else []:
             add(f"mid:{slug}", name, n, "Streamer")
-        for key, name in self.typed:
+        for key, name in {key.lower(): (key, name) for key, name in reversed(self.typed)}.values():  # the same account only once
             if key.startswith("riot:") and (games := self._typed_games(key, cid)):
                 p = self.people.owner(key)
                 found[key] = Player(key, name, p.status if p else "", p.team if p else "", _server(key), games, "#" + key.rpartition("#")[2])
@@ -1157,7 +1191,8 @@ class BuildData:
             return self._site("MID.GG", MID + path.format(name), file, read)
 
     def _load_mid(self, cid: int) -> None:
-        file = f"mid_{cid}.json"
+        file = f"mid2_{cid}.json"  # what the first version saved as "mid_..." had wrong numbers of games
+        self._forget(f"mid_{cid}.json")
         cached = self.live._read(file)
         if not cached or cached[1] >= MID_FRESH_HOURS * 3600 or _misread(p[1] for p in cached[0]["players"]):
             runes, items = self._get_runes(), self._get_items()

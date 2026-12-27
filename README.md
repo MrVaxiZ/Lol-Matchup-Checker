@@ -83,8 +83,13 @@ your lane opponent locks in. You don't need to type anything.
   your champion ([ProBuilds.net](https://probuilds.net)) and what players at your rank build (u.gg), and picks what fits
   both teams: the enemies' damage, tanks, healing, shields and crit, and what your own team lacks. Items go with
   runes: it uses the games played with the keystone you took. The next item is at the top, with what to buy right now for
-  the gold you have. The reason is written under each item, and it follows what everyone buys. The first time, it asks whether
+  the gold you have. The reason is written under each item, and it follows what everyone buys. If at least four of them deal mostly the
+  same kind of damage, it says so on top, and which items protect you from it. The first time, it asks whether
   to keep showing it. Summoner's Rift only.
+- **Advice for this game:** a few yellow lines, only if there's something to say and only what's certain from the game: most enemies deal
+  the same kind of damage, someone heals and nobody cuts it (and the cheap part that already does), you still have no boots, or your
+  build is done and an elixir is next. Next to the enemies: who is far ahead, who can survive a kill or block an ability, who deals a lot
+  of true damage, and who can cut your healing. It can be switched off under **⚙ Options**.
 - **What you're up against:** one line per enemy, with how much of their damage is physical (AD), magic (AP) and true damage
   (TD, which ignores armor and magic resist), and what else matters: tanky, squishy, heals, shields, stuns, crits.
   - The numbers are averages from many real games of that champion ([LoLalytics](https://lolalytics.com)). The game doesn't show
@@ -283,7 +288,8 @@ lol_matchup_checker/
 ├── cli.py        `gen` / `alias` commands (matchup sheet)
 ├── counters.py   counter finder
 ├── ugg_data.py   u.gg's data files
-├── builds.py     what to build: ProBuilds, u.gg's builds, fitting items to both teams (build_gui.py: the screen)
+├── builds.py     what to build: ProBuilds, u.gg's builds, fitting items to both teams (build_gui.py: the screen,
+│                 tips.py: the advice)
 ├── runes.py      rune pages and single players' setups from MID.GG (rune_gui.py: the screen, rune_page.py: into the
 │                 League client, pages.py: reading web pages)
 ├── deeplol.py    pros and streamers and their latest matches (people_gui.py: the window to pick one)

@@ -276,7 +276,7 @@ def test_every_change_looks_like_drawn_from_scratch(app):
         lambda: s.set_like(122, "mid:raidergo", "RaiderGO"), lambda: s.set_like(122, "", ""),
         lambda: s.set_like(122, "riot:EUW1:Nobody#1", "Nobody"),
         lambda: setattr(s, "build_asked", not s.build_asked), lambda: setattr(s, "rune_asked", not s.rune_asked),
-        lambda: setattr(s, "behind_asked", not s.behind_asked), lambda: setattr(s, "ban_asked", not s.ban_asked),
+        lambda: setattr(s, "behind_asked", not s.behind_asked), lambda: setattr(s, "advice_asked", not s.advice_asked), lambda: setattr(s, "ban_asked", not s.ban_asked),
         lambda: s.pool(s.lane()[0]).reverse(),
         *(lambda state=state: setattr(s, "importing", live_gui.Import(state, (s.runes_now().advice.page.perks if ready_page() else ()), (3, "Old")))
           for state in ("", "busy", "done", "full", "failed")),
@@ -381,7 +381,7 @@ def test_options_window(app):
     window = OptionsWindow(app)
     app.root.update()
     switches = [w for w in everything(window.top) if isinstance(w, Switch)]
-    assert len(switches) == 11 and [c["name"] for c, _b in window.likes] == s.pool(s.lane()[0])
+    assert len(switches) == 12 and [c["name"] for c, _b in window.likes] == s.pool(s.lane()[0])
     switches[0].event_generate("<Button-1>")
     app.root.update()
     assert not s.ban_tips.get() and s.ban_asked and app.settings.data["live"]["ban_tips"] is False  # saved, and no need to ask
@@ -646,3 +646,36 @@ def test_a_box_pops_up_next_to_it_on_the_left_monitor(app, monkeypatch):
     finally:
         root.geometry("1180x800+0+0")
         root.update()
+
+
+def test_all_pros_in_the_menu(app):
+    """Tk gives an entry without a value its label: "All pros" used to be saved as a player."""
+    s, screen, darius = app.live, app.live_screen, next(c for c in CHAMPIONS if c["name"] == "Darius")
+    ready_in_game(app)
+    s.set_like(122, "mid:raidergo", "RaiderGO")
+    menu = screen.like_menu(app.root, darius)
+    assert menu.chosen.get() == "mid:raidergo"
+    menu.invoke(0)
+    assert s.like_for(122) == ("", "") and "Darius" not in s.like
+    assert screen.like_menu(app.root, darius).chosen.get() == menu.entrycget(0, "value")
+
+
+def test_two_of_the_same_champion(app):
+    s, screen = app.live, app.live_screen
+    ready_in_game(app)
+    in_game(app, 300)
+    s.game.enemies[2] = replace(s.game.enemies[2], champion="aatrox")  # as Aatrox is there already
+    screen.redraw()
+    app.root.update()
+    text = [w.cget("text") for w in everything(screen.right.widget) if isinstance(w, tk.Label)]
+    assert "Aatrox (Top)" in text and "Aatrox (Mid)" in text
+    try:
+        s.spell_timers.set(True)
+        settle(app, lambda: screen.redraw() or s.builds.cooldowns)
+        s.click_spell("enemy Aatrox (Mid)", "SummonerFlash")
+        screen.redraw()
+        strip = [w.cget("text") for w in everything(screen.teams.widget) if isinstance(w, tk.Label)]
+        assert sum(t.startswith("Flash ") for t in strip) == 1  # only for that one
+    finally:
+        s.spell_timers.set(False)
+        s.timers.clear()
