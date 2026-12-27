@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import tkinter as tk
 from collections import Counter
 
-from .builds import Build, Item, Situation, icon_name
+from .builds import HIDDEN_TRUE, Build, Item, Mix, Situation, Source, Teams, ability_name, icon_name
 from .data import Lane
-from .gui import C
+from .gui import C, Popup, champion_slug
+from .live import SPELL_NAMES
 from .sheet import Button, Drawing, Frame, Label, Node, paints
+
+DAMAGE = {"AD": ("#ee8a5c", "#c1602f"), "AP": ("#7ea8f8", "#3f6fc4"), "TD": ("#f0f2f5", "#d5dae1"),  # text, bar
+          "hybrid": ("#c9a2f2", "#8d63c0")}
+HELPS = {"AD": "armor helps, magic resist hardly", "AP": "magic resist helps, armor hardly",
+         "hybrid": "you need both armor and magic resist"}
+KINDS = {"AD": "physical damage", "AP": "magic damage", "TD": "true damage"}
 
 
 class CardView:
@@ -64,21 +72,37 @@ class CardView:
 class BuildView(CardView):
     """Draws into the live screen's team strip and its two cards."""
 
+    def __init__(self, screen):
+        super().__init__(screen)
+        self.tip = Popup(self.px)
+
     def key(self, state, situation: Situation) -> tuple:
         """Changes when there's something new to draw."""
         s = self.s
         cid = situation.me.champ["key"]
-        base = (s.build_asked, s.behind_asked, s.like_for(cid), s.status_of(cid), tuple((f.champ["name"], f.known_as) for f in situation.allies + situation.enemies), s.app.rank_text(),
-                tuple(sorted(s.builds.failed)))
+        base = (s.build_asked, s.behind_asked, s.like_for(cid), s.status_of(cid), tuple(f.champ["name"] for f in situation.allies + situation.enemies),
+                s.app.rank_text(),
+                tuple(sorted(s.builds.failed)), self.screen.narrow)
         if not isinstance(state, Build):
             return base + (state,)
         shown = [r.item for r in state.rows] + state.start + state.buy_now
         b = state.behind
         return base + (b and (b.champ["name"], b.gold, b.levels, tuple(i.id for i in state.usual)), tuple((r.item.id, r.owned, *r.why) for r in state.rows), state.missing_gold, state.pro_games, state.keystone, state.like,
-                       tuple(i.id for i in state.start + state.buy_now), str(state.teams),
+                       tuple(i.id for i in state.start + state.buy_now), str(state.teams), tuple(f.champ["key"] in s.builds.abilities for f in situation.enemies),
                        tuple(bool(self.item_picture(i, 32)) for i in shown))
 
     # ---- top: both teams
+
+    @staticmethod
+    def _whose(fighter, situation: Situation) -> str:
+        """Whose summoner spell it is, for the timers. Your own are on your screen anyway."""
+        return "" if fighter is situation.me else ("enemy " if any(f is fighter for f in situation.enemies) else "ally ") + fighter.champ["name"]
+
+    def teams_key(self, situation: Situation) -> tuple:
+        s, everyone = self.s, [situation.me, *situation.allies, *situation.enemies]
+        spells = [(self._whose(f, situation), x.rstrip("+")) for f in everyone for x in f.spells]
+        return (tuple((f.champ["name"], f.known_as, f.lane, f.spells) for f in everyone), self.screen.spells_loaded([x for _w, x in spells]),
+                s.spell_timers.get(), bool(s.game and s.builds.cooldowns), self.screen.tight, tuple(s.spell_left(*x) for x in spells))
 
     @paints("teams")
     def paint_teams(self, situation: Situation) -> None:
@@ -86,7 +110,9 @@ class BuildView(CardView):
         ours, theirs = screen._team_cards()
         for card, title, color, fighters in ((ours, "Your team", "teal", [situation.me, *situation.allies]),
                                              (theirs, "Enemy team", "red", situation.enemies)):
-            screen._team_head(card, title, color)
+            head = screen._team_head(card, title, color)
+            if fighters is situation.enemies and self.s.spell_timers.get() and self.s.game and not self.s.timers:
+                self._label(head, "click a spell when it's used", "small", "muted").pack(side="right")
             strip = screen._team_strip(card)
             lanes = list(Lane)
             if all(f.lane in lanes for f in fighters):  # the same place in both teams is the same lane
@@ -94,9 +120,17 @@ class BuildView(CardView):
             for n, fighter in enumerate(fighters[:5]):
                 me = fighter is situation.me
                 name = fighter.champ["name"]
-                cell = screen._player(strip, n, name, "gold" if me else "panel", name, "gold" if me else "text")
+                whose = self._whose(fighter, situation)
+                cell = screen._player(strip, n, name, "gold" if me else "panel", name, "gold" if me else "text", fighter.spells, whose)
+                running = sorted((back, spell) for (w, spell), back in self.s.timers.items() if w == whose)
+                if running:  # when they're back, on the game's clock
+                    one = len(running) == 1 or screen.tight
+                    text = "  ".join(f"{SPELL_NAMES[spell] if one else SPELL_NAMES[spell][0]} {back // 60}:{back % 60:02d}"
+                                     for back, spell in running[:1 if one else 2])
+                    self._label(cell, text, "small", "gold").pack(padx=(0, screen.beside(text, whose)))
+                    continue
                 who, status = fighter.known_as
-                line = self._line(cell, anchor="center")
+                line = self._line(cell, anchor="center", padx=(0, screen.beside(who, whose)))
                 mark = self.app.icons.badge(status, px(14)) if who else None
                 if mark:  # you're playing with a pro or streamer
                     Label(line, image=mark, bg=C["panel"], bd=0).pack(side="left", padx=(0, px(4)))
@@ -239,50 +273,179 @@ class BuildView(CardView):
     @paints("right")
     def paint_why(self, state, situation: Situation) -> None:
         px, box = self.px, self.screen.right
-        self.screen._card_head(box, "What decides it", "what they play and what they buy")
+        self.screen._card_head(box, "What you're up against", "average damage in real games, checked against this one", help_key="damage")
         if not isinstance(state, Build):
             return
         t = state.teams
-        physical = round(20 * t.physical) * 5
-        line = self._line(box, padx=px(14), pady=(px(2), px(4)))
-        self._label(line, "Their damage", "small", "muted").pack(side="left")
-        self.screen.help_mark(line, "damage").pack(side="left", padx=px(6))
-
-        def draw(bar, physical: int) -> None:
-            width, height = bar.winfo_width(), bar.winfo_height()
-            bar.delete("all")
-            edge = width * physical / 100
-            bar.create_rectangle(0, 0, edge, height, fill="#b5562f", outline="")
-            bar.create_rectangle(edge, 0, width, height, fill="#3f6fc4", outline="")
-            for share, x, anchor, word in ((physical, px(8), "w", "physical"), (100 - physical, width - px(8), "e", "magic")):
-                if share >= 25:
-                    bar.create_text(x, height / 2, text=f"{share}% {word}", anchor=anchor, fill="#ffffff", font=self.f["small"])
-
-        Drawing(box, draw, physical, height=px(22), bg=C["card"]).pack(fill="x", padx=px(14))
+        if t.going:
+            self._notice(box, t.going)
         grid = Frame(box, bg=C["panel"])
-        grid.pack(fill="x", padx=px(9), pady=(px(10), 0))
-        grid.grid_columnconfigure(1, weight=1)
-        cutter = f"{t.we_have_wounds} already cuts it" if t.we_have_wounds else "nobody on your team cuts it yet"
-        lines = [(f"Going {kind}", who, "") for kind, who in t.going.items()]
-        lines += [("Hard to kill", list(dict.fromkeys(t.armored + t.resistant + t.healthy)), ""), ("Squishy", t.squishy, ""),
-                  ("Healing", t.healers, cutter), ("Shields", t.shielders, ""), ("Stuns", t.stunners, ""), ("Crit", t.crit, "")]
-        r = 0
-        for what, who, note in lines:
-            if not who:
-                continue
-            self._label(grid, what, "body", "muted").grid(row=r, column=0, sticky="w", padx=px(5), pady=px(5))
-            cell = Frame(grid, bg=C["panel"])
-            cell.grid(row=r, column=1, sticky="we", padx=px(8), pady=px(5))
-            for name in who:  # the names are right above, under the portraits
-                photo = self.app.icons.get(name, px(26))
-                (Label(cell, image=photo, bg=C["panel"], bd=0) if photo else self._label(cell, name)).pack(side="left", padx=(0, px(5)))
-            if note:
-                self._label(cell, note, "small", "yellow").pack(side="left", padx=px(6))
-            r += 1
-        yours = "has a tank" if t.we_have_tank else "has no tank besides you" if self._i_am_tank(situation) else "has no tank"
-        self._label(grid, "Your team", "body", "muted").grid(row=r, column=0, sticky="w", padx=px(5), pady=px(5))
-        self._label(grid, yours + (f", hardly any {t.we_lack} damage" if t.we_lack else "")).grid(row=r, column=1, sticky="w", padx=px(8), pady=px(5))
+        grid.pack(fill="x", padx=px(14), pady=(px(2), 0))
+        grid.grid_columnconfigure(2, weight=1)
+        self._label(grid, "All together", "h2").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, px(6)))
+        self._damage(grid, t.total, 8, None, t).grid(row=0, column=2, sticky="we", pady=(0, px(6)))
+        lanes = list(Lane)
+        enemies = situation.enemies
+        if all(f.lane in lanes for f in enemies):  # the same order as above, under "Enemy team"
+            enemies = sorted(enemies, key=lambda f: lanes.index(f.lane))
+        sturdy = {*t.armored, *t.resistant, *t.healthy}
+        for r, champ in enumerate((f.champ for f in enemies if f.champ["name"] in t.mixes), start=1):
+            name = champ["name"]
+            for sources in t.sources.get(name, {}).values():  # so the pictures are there when you point at a number
+                for source in sources:
+                    self._source(source)
+            p = t.mixes[name].physical
+            way = t.going.get(name) or ("AD" if p >= 0.6 else "AP" if p <= 0.4 else "hybrid")
+            tile = Frame(grid, bg=DAMAGE[way][1], padx=px(2), pady=px(2))
+            tile.grid(row=r, column=0, sticky="w", pady=px(3))
+            photo = self.app.icons.get(name, px(32))
+            Label(tile, image=photo or self.app.icons.blank(px(32)), bg=C["panel"], bd=0).pack()
+            who = Frame(grid, bg=C["panel"])
+            who.grid(row=r, column=1, sticky="w", padx=(px(8), px(14)))
+            self._label(who, name, "cell").pack(anchor="w")
+            what = [word for word, names in (("tanky", sturdy), ("squishy", t.squishy), ("heals", t.healers), ("shields", t.shielders),
+                                             ("stuns", t.stunners), ("crits", t.crit)) if name in names]
+            if what:
+                self._label(who, " · ".join(what), "small", "muted").pack(anchor="w")
+            self._damage(grid, t.mixes[name], 5, name, t).grid(row=r, column=2, sticky="we")
+        notes = []
+        if t.healers and not t.we_have_wounds:
+            notes.append(("Nobody on your team cuts their healing yet.", "yellow"))
+        elif t.healers:
+            notes.append((f"{t.we_have_wounds} already cuts their healing.", "muted"))
+        lack = [x for x in ("" if t.we_have_tank else "no tank besides you" if self._i_am_tank(situation) else "no tank",
+                            f"hardly any {t.we_lack} damage" if t.we_lack else "") if x]
+        if lack:
+            notes.append((f"Your team has {' and '.join(lack)}.", "muted"))
+        for n, (text, color) in enumerate(notes):
+            self._label(box, text, "body", color).pack(anchor="w", padx=px(14), pady=(px(10 if n == 0 else 2), 0))
         self.failures(box, situation.me.champ)
+
+    def _notice(self, box, going: dict[str, str]) -> None:
+        """Someone who can go either way has made up their mind, or someone builds what nobody expects."""
+        px = self.px
+        line = Frame(box, bg=C["card"])
+        line.pack(fill="x", padx=px(14), pady=(0, px(8)))
+        first = next(iter(going.values()))
+        Frame(line, bg=DAMAGE[first][1], width=px(4)).pack(side="left", fill="y")
+        self._label(line, "Notice!", "cell", "gold").pack(side="left", padx=(px(10), px(6)), pady=px(7))
+        for name, way in list(going.items())[:2 if self.screen.narrow else 3]:
+            photo = self.app.icons.get(name, px(20))
+            if photo:
+                Label(line, image=photo, bg=C["card"], bd=0).pack(side="left", padx=(px(4), px(5)))
+            self._label(line, f"{name} goes", "cell").pack(side="left")
+            Label(line, text=way, font=self.f["cell"], fg=DAMAGE[way][0], bg=C["card"]).pack(side="left", padx=(0, px(6)))
+        if len(going) == 1 and not self.screen.narrow:
+            self._label(line, HELPS[first], "small", "muted").pack(side="right", padx=px(10))
+
+    def _source(self, source: Source) -> tuple[str, str, str]:
+        """(its picture's name, the key in front of it, its name). Gets the picture if it isn't there yet."""
+        b, of = self.s.builds, source.of
+        rune = b.runes.by_id.get(of) if source.what == "rune" and b.runes else None
+        picture, key, name, load = {
+            "ability": lambda: (ability_name(of), of.key, of.name, lambda: b.ability_icon(of, self.send_icon)),
+            "item": lambda: (icon_name(of), "", of.name, lambda: b.icon(of, self.send_icon)),
+            "spell": lambda: (f"spell {of.rstrip('+')}", "", SPELL_NAMES[of.rstrip("+")], lambda: b.spell_icon(of.rstrip("+"), self.send_icon)),
+            "rune": lambda: (f"rune {of}", "", rune.name if rune else "Keystone", lambda: rune and b.rune_icon(rune, self.send_icon)),
+        }[source.what]()
+        if champion_slug(picture) not in self.app.icons.raw:
+            load()
+        return picture, key, name
+
+    def _damage(self, parent, mix: Mix, height: int, name: str | None, teams: Teams) -> Node:
+        """How much of it is AD, AP and true damage: in numbers, and as a bar below. Point at one to see what deals it.
+        name: the champion, None for all together."""
+        px, box = self.px, Frame(parent, bg=C["panel"])
+        parts = mix.percent()
+        line = self._line(box, anchor="w")
+
+        def word(text: str, kind: str = "", gap: int = 12) -> None:
+            label = Label(line, text=text, font=self.f["small"], fg=DAMAGE[kind][0] if kind in DAMAGE else C["muted"], bg=C["panel"],
+                          **({"cursor": "hand2"} if kind else {}))
+            label.pack(side="left", padx=(0, px(gap)))
+            if kind:
+                label.bind("<Enter>", lambda e: self._explain(e.widget, kind, name, teams))
+                label.bind("<Leave>", lambda _e: self.tip.hide())
+        if mix.source == "games" or not name and mix.source == "items":
+            for kind, share in parts.items():
+                word(f"{'~' if mix.source == 'items' else ''}{share}% {kind}", kind)
+        else:  # there's no average for this: no numbers that only look exact
+            if 0.35 < mix.physical < 0.65:
+                word("AD", "AD", 0)
+                word("and", gap=0)
+                word("AP", "AP")
+            else:
+                word("mostly", gap=0)
+                word("AD" if mix.physical >= 0.65 else "AP", "AD" if mix.physical >= 0.65 else "AP")
+            if name and teams.sources.get(name, {}).get("TD"):
+                word("TD", "TD")
+        if mix.maybe:
+            word("TD?", "maybe")
+
+        def draw(bar, parts: dict[str, int]) -> None:
+            width, x = bar.winfo_width(), 0.0
+            bar.delete("all")
+            for kind, share in parts.items():
+                bar.create_rectangle(x, 0, x + width * share / 100, bar.winfo_height(), fill=DAMAGE[kind][1], outline="")
+                x += width * share / 100
+
+        def point(event) -> None:
+            left = 0.0
+            for kind, share in parts.items():
+                width = event.widget.winfo_width() * share / 100
+                if event.x < left + width or kind == list(parts)[-1]:
+                    return self._explain(event.widget, kind, name, teams, round(left))
+                left += width
+        bar = Drawing(box, draw, parts, height=px(height), bg=C["card"], cursor="hand2")
+        bar.pack(fill="x", pady=(px(1), 0))
+        bar.bind("<Motion>", point)
+        bar.bind("<Leave>", lambda _e: self.tip.hide())
+        return box
+
+    def _explain(self, by: tk.Widget, kind: str, name: str | None, teams: Teams, x: int | None = None) -> None:
+        """The box with everything in this game that deals this kind of damage, or with everyone who does."""
+        px, f, icons = self.px, self.f, self.app.icons
+        rows: list[tuple[str, str, str, str]] = []  # (picture, before the name, name, after it)
+        color, notes = DAMAGE.get(kind, (C["text"],))[0], []
+        if kind == "maybe":
+            title = f"{name}: maybe true damage"
+            rows = [(*self._source(Source("rune", rune)), "") for rune in HIDDEN_TRUE]
+            notes = ["Has the Domination tree, but the game doesn't", "show which of its small runes. Not counted."]
+        elif name:
+            title = f"{name}'s {KINDS[kind]}"
+            rows = [(*self._source(source), "") for source in teams.sources.get(name, {}).get(kind, ())]
+            if name not in teams.sources:
+                notes = ["The abilities aren't loaded yet."]
+            elif kind == "AD":
+                notes = ["and basic attacks" if rows else "Basic attacks"]
+        else:
+            title = f"Who deals {KINDS[kind]}"
+            shares = sorted(((m.percent().get(kind, 0), who) for who, m in teams.mixes.items() if m.source == "games"), reverse=True)
+            rows = [(who, "", who, f"{share}%") for share, who in shares if share]
+            rows += [(who, "", who, "mostly") for who, m in teams.mixes.items() if m.source != "games" and (
+                m.physical >= 0.65 if kind == "AD" else m.physical <= 0.35 if kind == "AP" else False)]
+            notes = ["of their own damage"]
+
+        def fill(box: tk.Frame) -> None:
+            def label(parent, text: str, font: str, fg: str) -> tk.Label:
+                return tk.Label(parent, text=text, font=f[font], fg=fg, bg=C["card"])
+            grid = tk.Frame(box, bg=C["card"])
+            grid.pack(padx=px(12), pady=px(9))
+            grid.grid_columnconfigure(2, weight=1)
+            label(grid, title, "cell",
+                  color).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, px(4)))
+            for n, (picture, before, what, after) in enumerate(rows, start=1):
+                photo = icons.get(picture, px(24)) or icons.blank(px(24))
+                tk.Label(grid, image=photo, bg=C["card"], bd=0).grid(row=n, column=0, sticky="w", pady=px(2))
+                if before:
+                    label(grid, before, "cell", C["gold"]).grid(row=n, column=1, sticky="w", padx=(px(8), 0))
+                label(grid, what, "body", C["text"]).grid(row=n, column=2, sticky="w", padx=(px(8), 0))
+                if after:
+                    label(grid, after, "body", C["muted"]).grid(row=n, column=3, sticky="e", padx=(px(16), 0))
+            for n, note in enumerate(notes, start=len(rows) + 1):
+                label(grid, note, "body", C["muted"] if rows else C["text"]).grid(row=n, column=0, columnspan=4, sticky="w")
+        self.tip.show(by, (name, kind), fill, x)
+
 
     @staticmethod
     def _i_am_tank(situation: Situation) -> bool:

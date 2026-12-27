@@ -80,6 +80,14 @@ class Player:
     lane: Lane | None
     locked: bool
     me: bool = False
+    spells: tuple[str, ...] = ()  # summoner spells, see SPELLS (the enemies' aren't shown before the game)
+
+
+# Riot's number for a summoner spell -> its id and name
+SPELLS = {21: ("SummonerBarrier", "Barrier"), 1: ("SummonerBoost", "Cleanse"), 14: ("SummonerDot", "Ignite"),
+          3: ("SummonerExhaust", "Exhaust"), 4: ("SummonerFlash", "Flash"), 6: ("SummonerHaste", "Ghost"),
+          7: ("SummonerHeal", "Heal"), 11: ("SummonerSmite", "Smite"), 12: ("SummonerTeleport", "Teleport")}
+SPELL_NAMES = dict(SPELLS.values())
 
 
 @dataclass
@@ -124,7 +132,8 @@ def parse_session(session: dict) -> Draft:
     def player(p: dict) -> Player:
         cell = p.get("cellId", -1)
         return Player(cell, int(p.get("championId") or 0), int(p.get("championPickIntent") or 0),
-                      position_lane(p.get("assignedPosition")), cell in locked_cells, cell == my_cell)
+                      position_lane(p.get("assignedPosition")), cell in locked_cells, cell == my_cell,
+                      tuple(SPELLS[n][0] for n in (p.get("spell1Id"), p.get("spell2Id")) if n in SPELLS))
 
     allies = [player(p) for p in session.get("myTeam") or []]
     enemies = [player(p) for p in session.get("theirTeam") or []]

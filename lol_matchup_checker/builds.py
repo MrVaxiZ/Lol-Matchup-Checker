@@ -21,6 +21,7 @@ import zlib
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from urllib.parse import quote
 
 from .data import Lane
 from .deeplol import MATCHES_AT_ONCE, PAGES, SERVERS, WANTED_GAMES, Account, DeepLol, People, Person, account
@@ -32,8 +33,10 @@ from .runes import MID, Advice, MidPage, Runes, Setup, advise, read_mid, read_pr
 from .ugg_data import BASE, DDRAGON, EMERALD_PLUS, RANK_LABELS, ROLE_KEYS, WORLD, NotFound, _get_bytes
 
 PROBUILDS = "https://probuilds.net/champions/details/"
+LOLALYTICS = "https://lolalytics.com/lol/{}/build/"
 RETRY_SECONDS = 120
 PRO_FRESH_HOURS, OVERVIEW_FRESH_HOURS, MID_FRESH_HOURS = 12, 24, 24
+DAMAGE_FRESH_HOURS = 14 * 24  # hardly changes from patch to patch
 PERSON_FRESH_HOURS, STREAMERS_FRESH_HOURS, NEW_PEOPLE_HOURS = 2, 7 * 24, 20
 PEOPLE_FILE = "people.json"
 ENOUGH_OWN_GAMES = 5  # a player's latest games on a champion to go by them rather than by MID.GG's summary
@@ -46,6 +49,19 @@ HEALERS = frozenset("""Aatrox Belveth Briar DrMundo Fiddlesticks Fiora Gwen Illa
 SHIELDERS = frozenset("Ivern Janna Karma Lulu Milio Renata Seraphine Sett Shen Sona TahmKench Taric Yuumi".split())
 # Riot rates these as half and half, but their abilities do magic damage
 MAGIC_ABILITIES = {"Alistar", "Bard", "Blitzcrank", "Braum", "Leona", "Rammus", "Rell", "Taric", "Thresh"}
+# Really built both ways, so it's worth saying which one it is this time
+FLEXIBLE = frozenset("""Ezreal Kaisa Katarina Kayle KogMaw Shaco Shyvana TwistedFate Twitch Udyr Varus Volibear""".split())
+# Passives whose damage Riot's short text doesn't give a type for, or that only sound like they deal some
+PASSIVES = {**dict.fromkeys("""Akali Akshan Brand Irelia Kayn Lillia Maokai Mel Milio Mordekaiser Renata Rumble TahmKench Vex""".split(), ("AP",)),
+            **dict.fromkeys("Ambessa Briar Caitlyn Jhin KSante Qiyana Riven Senna Shaco Sion Talon XinZhao".split(), ("AD",)),
+            "Fiora": ("TD",), "Amumu": ("TD",), "Kassadin": ()}
+# Keystones that deal damage of their own. "main" (adaptive damage): whatever the champion deals more of
+KEYSTONES = {9923: "TD", 8369: "TD", 8437: "AP", 8439: "AP", 8992: "AP",
+             **dict.fromkeys((8112, 8128, 8005, 8008, 8229, 8214), "main")}
+DOMINATION = 8100
+HIDDEN_TRUE = (8126, 8143)  # Cheap Shot and Sudden Impact: true damage, but the game doesn't show who has them
+USUAL_AMOUNT = 15_000  # damage to champions in a game, if it isn't known
+CLEAR_WAY_GOLD = 1000  # in attack damage or ability power: a starting item doesn't say anything yet
 STUNNERS = frozenset("""Alistar Amumu Annie Ashe Blitzcrank Braum Elise Galio Leona Lissandra Lux Malzahar Maokai Morgana
     Nautilus Neeko Ornn Rakan Rell Sejuani Sion Skarner TahmKench Thresh TwistedFate Veigar Vi Zac Zyra""".split())
 
@@ -69,6 +85,7 @@ class Item:
     groups: frozenset[str]  # you can't own two items that share one
     stats: tuple[float, float, float, float, float]  # attack damage, ability power, armor, magic resist, health
     does: frozenset[str]  # see _does
+    deals: frozenset[str]  # see _deals
     boots: bool
     finished: bool
 
@@ -98,6 +115,22 @@ def _does(text: str, passives: set[str]) -> set[str]:
     if passives & {"Giant Slayer", "Mist's Edge", "Torment"}:  # Dominik's, Ruined King, Liandry's
         out.add("beats_health")
     return out
+
+
+def _deals(text: str) -> frozenset[str]:
+    """Which kinds of damage an item itself deals to champions. Not "Dealing magic damage slows ...": that only says when."""
+    plain, out = " ".join(re.sub(r"<(?!/?(?:physical|magic|true)Damage)[^>]*>", " ", text).split()), set()
+    for m in re.finditer(r"<(physical|magic|true)Damage>.*?</\1Damage>", plain):
+        before, after = plain[:m.start()], plain[m.end():]
+        if (re.search(r"\b(?:deals?|Deal|dealing|applies|for|as)(?: an?(?: additional)?)? ?$", before) or re.match(r" On-Hit", after)) and not (
+                re.match(r" (?:to|against) (?:minions|monsters)", after) or re.search(r"Their next Attack[^.]*$", before)):
+            out.add(_KINDS[m[1]])
+    if re.search(r"dealing +magic damage", plain):  # Hextech Gunblade isn't marked
+        out.add("AP")
+    return frozenset(out)
+
+
+_KINDS = {"physical": "AD", "magic": "AP", "true": "TD"}
 
 
 class Items:
@@ -136,7 +169,7 @@ class Items:
                 cid, clean(v["name"]), int(gold.get("total", 0)), int(gold.get("base", 0)), parts, tags, frozenset(groups),
                 tuple(float(s.get(k, 0)) for k in ("FlatPhysicalDamageMod", "FlatMagicDamageMod", "FlatArmorMod",
                                                    "FlatSpellBlockMod", "FlatHPPoolMod")),
-                frozenset(does), boots, finished)
+                frozenset(does), frozenset() if "Consumable" in tags else _deals(text.split("</stats>")[-1]), boots, finished)
         self.by_name = {}
         for i in self.by_id.values():  # a name can be there twice; the buyable one counts
             if i.name not in self.by_name or i.finished:
@@ -280,6 +313,9 @@ class Fighter:
     champ: dict  # {"id", "name", "key", "tags", "attack", "magic"}
     items: list[int] = field(default_factory=list)
     lane: Lane | None = None
+    spells: tuple[str, ...] = ()  # summoner spells, () if not known yet
+    keystone: int = 0
+    trees: tuple[int, ...] = ()
     known_as: tuple[str, str] = ("", "")  # (name, "Pro"/"Streamer") if DeepLoL knows the player
 
 
@@ -308,6 +344,30 @@ def is_behind(me: GamePlayer, foe: GamePlayer, my_gold: int, items: Items, was: 
     return None
 
 
+@dataclass(frozen=True)
+class Mix:
+    """What someone's damage consists of, 0-1 each: physical (AD), magic (AP) and true damage (TD)."""
+    ad: float
+    ap: float
+    td: float = 0.0
+    source: str = "guess"  # "games": measured in real games, "items": worked out from what they build, "guess"
+    amount: float = 0.0  # damage to champions in an average game
+    maybe: bool = False  # there may be true damage from runes the game doesn't show
+
+    @property
+    def physical(self) -> float:
+        """Share of what armor and magic resist can do something about."""
+        return self.ad / (self.ad + self.ap) if self.ad + self.ap else 0.5
+
+    def percent(self) -> dict[str, int]:
+        """{"AD": 78, "TD": 22}: whole numbers that add up to 100, without the ones that hardly matter."""
+        parts = {k: v for k, v in (("AD", self.ad), ("AP", self.ap), ("TD", self.td)) if v >= 0.02}
+        whole, step = sum(parts.values()), 1 if self.source == "games" else 5
+        out = {k: step * round(100 * v / whole / step) for k, v in parts.items()}
+        out[max(out, key=out.get)] += 100 - sum(out.values())
+        return {k: v for k, v in out.items() if v}
+
+
 @dataclass
 class Situation:
     me: Fighter
@@ -318,13 +378,15 @@ class Situation:
     seconds: float = 0.0
     keystone: int = 0  # the one you're playing, 0 if not known yet
     behind: Behind | None = None
-    shown: tuple[float, dict[str, str]] | None = None  # Teams.physical and .ways as they're on the screen
+    shown: tuple[float, dict[str, Mix]] | None = None  # Teams.physical and .mixes a moment ago
+    dealt: dict[int, Mix] = field(default_factory=dict)  # champion -> what its damage usually consists of (LoLalytics)
+    abilities: dict[int, list[Ability]] = field(default_factory=dict)
 
 
 @dataclass
 class Teams:
     """What matters for your build, read from both teams."""
-    physical: float  # share of the enemies' damage, 0-1
+    physical: float  # share of their damage, without true damage, that armor helps against; whoever is ahead counts more
     armored: list[str]  # enemies who are hard to kill with attack damage
     resistant: list[str]  # ... with magic damage
     healthy: list[str]
@@ -336,8 +398,53 @@ class Teams:
     we_have_tank: bool
     we_have_wounds: str  # the teammate who already cuts healing
     we_lack: str  # "magic", "physical" or ""
-    ways: dict[str, str] = field(default_factory=dict)  # enemy -> "physical", "magic" or "mixed", from what they buy
-    going: dict[str, list[str]] = field(default_factory=dict)  # "magic" -> enemies who build more of it than usual
+    mixes: dict[str, Mix] = field(default_factory=dict)  # enemy -> what their damage consists of
+    sources: dict[str, dict[str, list[Source]]] = field(default_factory=dict)  # enemy -> "AP" -> what deals it, in this game
+    going: dict[str, str] = field(default_factory=dict)  # enemy -> "AD", "AP" or "hybrid", if that's worth saying
+    total: Mix = Mix(0.5, 0.5)  # their damage, all together
+
+
+@dataclass(frozen=True)
+class Ability:
+    key: str  # "Passive", "Q", "W", "E" or "R"
+    name: str
+    picture: str  # "spell/Deceive.png"
+    deals: tuple[str, ...]  # "AD", "AP", "TD"
+
+
+_MARKED = re.compile(r"<(physical|magic|true)Damage>(.*?)</\1Damage>", re.S)
+
+
+def read_abilities(champ: dict) -> list[Ability]:
+    """A champion's own file from Data Dragon -> which kinds of damage each ability deals.
+    The texts of Q to R mark every damage number with its kind; a passive's is only plain words."""
+    text = re.sub(r"<[^>]*>", "", champ["passive"]["description"])
+    kinds = PASSIVES.get(champ["id"], tuple(_KINDS[k.lower()] for k in re.findall(r"(physical|magic|true) damage", text, re.I)))
+    out = [Ability("Passive", clean(champ["passive"]["name"]), "passive/" + champ["passive"]["image"]["full"], tuple(dict.fromkeys(kinds)))]
+    for key, spell in zip("QWER", champ["spells"]):
+        found = [_KINDS[kind] for kind, inside in _MARKED.findall(spell["tooltip"])
+                 if not re.search(r"(?<!Magic )Attack Damage|Ability Power|Mana\b|monster|minion", inside)]  # that's gained, or not for you
+        out.append(Ability(key, clean(spell["name"]), "spell/" + spell["image"]["full"], tuple(dict.fromkeys(found))))
+    return out
+
+
+def ability_name(a: Ability) -> str:
+    """What its picture is called in the icon store."""
+    return "ability " + re.sub(r"\W", "", a.picture.removesuffix(".png"))
+
+
+_DEALT = re.compile(r"(Physical|Magic|True) Damage(?:[\s:]|<[^>]*>)*(\d[\d,.]*)")
+
+
+def read_damage(page: str) -> Mix:
+    """A champion's LoLalytics page -> what its damage consists of, on average."""
+    found: dict[str, int] = {}
+    for kind, number in _DEALT.findall(page):
+        found.setdefault(kind, int(re.sub(r"\D", "", number)))
+    total = sum(found.values())
+    if len(found) != 3 or total < 1000:
+        raise ValueError("no damage numbers found on the page")
+    return Mix(found["Physical"] / total, found["Magic"] / total, found["True"] / total, "games", total)
 
 
 def _usual(champ: dict) -> float:
@@ -345,23 +452,83 @@ def _usual(champ: dict) -> float:
     return 0.2 if champ["name"] in MAGIC_ABILITIES else {"physical": 0.9, "magic": 0.1}.get(damage(champ), 0.5)
 
 
-def _physical(champ: dict, ids: list[int], items: Items) -> float:
-    """The same, going by what they've bought: some champions can go either way, and any can surprise you.
-
-    It follows the gold in attack damage and ability power, parts too, so a Kai'Sa's first big rod tells already.
-    It has no steps and only moves for a champion who builds something else than usual."""
-    gold, physical = 1000.0, 1000 * _usual(champ)
+def bought_way(ids: list[int], items: Items) -> str:
+    """"AD", "AP" or "hybrid", from the gold in attack damage and ability power; "" if it isn't clear yet.
+    Parts count too, so a Kai'Sa's first big rod tells already. Items with both don't say anything."""
+    ad = ap = 0
     for cid in ids:
         item = items.bought(cid)
-        if item and (item.stats[0] or item.stats[1]):
-            ad = bool(item.stats[0]) / (bool(item.stats[0]) + bool(item.stats[1]))
-            gold += item.total
-            physical += item.total * (0.9 * ad + 0.15 * (1 - ad))  # basic attacks stay physical
-    return physical / gold
+        if item and bool(item.stats[0]) != bool(item.stats[1]):
+            ad, ap = ad + bool(item.stats[0]) * item.total, ap + bool(item.stats[1]) * item.total
+    if ad + ap < CLEAR_WAY_GOLD:
+        return ""
+    return "AD" if ap <= 0.3 * (ad + ap) else "AP" if ad <= 0.3 * (ad + ap) else "hybrid"
+
+
+def damage_mix(champ: dict, ids: list[int], items: Items, dealt: dict[int, Mix]) -> tuple[Mix, str]:
+    """What a champion's damage consists of in this game, and which way they go if that's worth saying ("" if not).
+
+    What it usually is, unless they build something else. It only changes when their way does, not with every item."""
+    usual = _usual(champ)
+    base = dealt.get(champ["key"]) or Mix(usual, 1 - usual)
+    p, way = base.physical, bought_way(ids, items)
+    side = "AD" if p >= 0.65 else "AP" if p <= 0.35 else ""
+    if not way or way == side or not side and champ["id"] not in FLEXIBLE:
+        return base, ""
+    p = {"AD": (1 + p) / 2, "AP": 0.35 * p, "hybrid": 0.35 + 0.3 * p}[way]  # AP still attacks, AD still has the same abilities
+    return Mix((1 - base.td) * p, (1 - base.td) * (1 - p), base.td, "items" if base.source == "games" else "guess", base.amount), way
+
+
+@dataclass(frozen=True)
+class Source:
+    """Something an enemy has in this game that deals damage."""
+    what: str  # "ability", "spell", "rune" or "item"
+    of: object  # the Ability, the spell's id, the rune's number or the Item
+
+
+def damage_sources(f: Fighter, way: str, physical: float, items: Items, abilities: list[Ability]) -> dict[str, list[Source]]:
+    """What deals which kind of damage. Only what's certain: what the champion can do, and what the game shows they have.
+    Basic attacks aren't in it."""
+    out: dict[str, list[Source]] = {"AD": [], "AP": [], "TD": []}
+    for a in abilities:
+        for kind in a.deals:
+            out[kind].append(Source("ability", a))
+    for spell in f.spells:
+        if spell in ("SummonerDot", "SummonerSmite+"):  # Smite only works on champions once it's upgraded
+            out["TD"].append(Source("spell", spell))
+    kind = KEYSTONES.get(f.keystone, "")
+    if kind == "main":
+        kind = way if way in out else "" if way else "AD" if physical >= 0.65 else "AP" if physical <= 0.35 else ""
+    if kind:
+        out[kind].append(Source("rune", f.keystone))
+    for cid in dict.fromkeys(f.items):
+        item = items.by_id.get(cid)
+        for kind in sorted(item.deals) if item else ():
+            out[kind].append(Source("item", item))
+    return out
+
+
+def checked(mix: Mix, sources: dict[str, list[Source]], trees: tuple[int, ...]) -> Mix:
+    """The averages without what this enemy doesn't have: many Aatrox take Ignite, but maybe not this one."""
+    ap, td = mix.ap if sources["AP"] else 0.0, mix.td if sources["TD"] else 0.0
+    left = mix.ad + ap + td
+    if not left:
+        return mix
+    return Mix(mix.ad / left, ap / left, td / left, mix.source, mix.amount * left, not td and mix.td >= 0.02 and DOMINATION in trees)
 
 
 def _way(physical: float) -> str:
     return "physical" if physical >= 0.65 else "magic" if physical <= 0.35 else "mixed"
+
+
+def _together(mixes: list[Mix]) -> Mix:
+    """Everyone's average damage added up."""
+    if any(m.source == "guess" or not m.amount for m in mixes):
+        n = len(mixes)
+        return Mix(sum(m.ad for m in mixes) / n, sum(m.ap for m in mixes) / n, sum(m.td for m in mixes) / n)
+    amount = sum(m.amount for m in mixes)
+    return Mix(*(sum(getattr(m, k) * m.amount for m in mixes) / amount for k in ("ad", "ap", "td")),
+               "games" if all(m.source == "games" for m in mixes) else "items", amount)
 
 
 def read_teams(s: Situation, items: Items) -> Teams:
@@ -372,16 +539,21 @@ def read_teams(s: Situation, items: Items) -> Teams:
     for f, gold in zip(s.enemies, worth):
         name, cid, owned = f.champ["name"], f.champ["id"], [i for c in f.items if (i := items.by_id.get(c))]
         done = items.finished(f.items)
-        bought, share = _physical(f.champ, f.items, items), _usual(f.champ)
-        way = t.ways[name] = _way(bought)
-        if way != _way(share):  # someone who builds something else than usual: counted fully as soon as it's clear
-            t.going.setdefault("physical" if bought > share else "magic", []).append(name)
-            share = {"physical": 0.9, "mixed": 0.5, "magic": 0.2}[way]
+        mix, way = damage_mix(f.champ, f.items, items, s.dealt)
+        if way:
+            t.going[name] = way
+        abilities = s.abilities.get(f.champ["key"])
+        if abilities:
+            t.sources[name] = damage_sources(f, way, mix.physical, items, abilities)
+            mix = checked(mix, t.sources[name], f.trees)
+        else:  # can't be checked yet
+            mix = replace(mix, source="guess")
+        t.mixes[name] = mix
         # whoever is ahead counts more, but only bit by bit: one purchase mustn't turn it around
-        weight = (4000 + gold) / (4000 + average) * (0.5 if is_support(f.champ) else 1.0)
-        if f.champ["tags"][:1] == ["Tank"] and not any(i.stats[0] or i.stats[1] for i in done):
+        weight = (4000 + gold) / (4000 + average) * (mix.amount or USUAL_AMOUNT * (0.5 if is_support(f.champ) else 1.0))
+        if not mix.amount and f.champ["tags"][:1] == ["Tank"] and not any(i.stats[0] or i.stats[1] for i in done):
             weight *= 0.6
-        phys += weight * share
+        phys += weight * mix.physical
         total += weight
         armor, mr, health = (sum(i.stats[n] for i in owned) for n in (2, 3, 4))
         born_tank = f.champ["tags"][:1] == ["Tank"]
@@ -405,14 +577,15 @@ def read_teams(s: Situation, items: Items) -> Teams:
     if total:
         t.physical = phys / total
         # it moves when someone changes what they build. That someone is a bit further ahead is no reason
-        if s.shown and s.shown[1] == t.ways and abs(t.physical - s.shown[0]) < 0.15:
+        if s.shown and s.shown[1] == t.mixes and abs(t.physical - s.shown[0]) < 0.15:
             t.physical = s.shown[0]
+        t.total = _together(list(t.mixes.values()))
     team = s.allies + [s.me]
     t.we_have_tank = any(is_tank(f.champ) or sum(i.tanky for i in items.finished(f.items)) >= 2 for f in s.allies)
     for f in s.allies:
         if any("wounds" in i.does for c in f.items if (i := items.by_id.get(c))):
             t.we_have_wounds = f.champ["name"]
-    kinds = Counter("unknown" if damage(f.champ) == "unknown" else _way(_physical(f.champ, f.items, items))
+    kinds = Counter("unknown" if damage(f.champ) == "unknown" else _way(damage_mix(f.champ, f.items, items, s.dealt)[0].physical)
                     for f in team if not is_support(f.champ))
     if len(team) >= 4 and not kinds["mixed"] and not kinds["unknown"]:
         t.we_lack = "magic" if not kinds["magic"] else "physical" if not kinds["physical"] else ""
@@ -631,7 +804,7 @@ def suggest(s: Situation, items: Items, pro: list[ProGame], overview: Overview |
     matches = {cid: fits(items.by_id[cid], teams) for cid in usual}
     bonus = {cid: sum(b for b, _why in m) for cid, m in matches.items()}
     b = s.behind
-    lane_physical = _physical(b.champ, b.items, items) if b else 0.5
+    lane_physical = damage_mix(b.champ, b.items, items, s.dealt)[0].physical if b else 0.5
     catch_up = {cid: catches_up(items.by_id[cid], b, lane_physical) for cid in usual} if b else {}
 
     owned = items.finished(s.me.items)
@@ -760,6 +933,9 @@ class BuildData:
         self._counts: dict[str, Counter] = {}  # account file -> games per champion
         self.typed: list[list[str]] = []  # players you typed in: [key, name]
         self.overview: dict[int, dict] = {}
+        self.dealt: dict[int, Mix] = {}  # champion -> what its damage consists of
+        self.abilities: dict[int, list[Ability]] = {}
+        self.cooldowns: dict[str, int] = {}  # summoner spell -> seconds, without anything that shortens it
         self.failed: dict[str, str] = {}
         self.asked: dict[str, float] = {}
         self.finished: set[str] = set()  # tried at least once: trying again doesn't take away what's on the screen
@@ -782,6 +958,17 @@ class BuildData:
         self._start(f"overview:{cid}", lambda: self._load_overview(cid))
         self.prefetch_players(cid)
         self.prefetch_person(cid, like)
+
+    def prefetch_damage(self, cid: int) -> None:
+        """What an enemy's damage consists of, and which abilities deal it."""
+        if cid in self.champions and cid not in self.dealt:
+            self._start(f"damage:{cid}", lambda: self._load_damage(cid))
+        if cid in self.champions and cid not in self.abilities:
+            self._start(f"abilities:{cid}", lambda: self._load_abilities(cid))
+
+    def prefetch_cooldowns(self) -> None:
+        if not self.cooldowns:
+            self._start("cooldowns", self._load_cooldowns)
 
     def prefetch_person(self, cid: int, like: tuple[str, str]) -> None:
         if like[0] and cid in self.champions:
@@ -883,6 +1070,7 @@ class BuildData:
         cid, (key, name) = s.me.champ["key"], like
         if not self.ready(cid, key):
             return None
+        s = replace(s, dealt=self.dealt, abilities=self.abilities)
         advice = self.advice(cid, s.lane, like)
         if not s.keystone and advice:  # the game is still loading: assume you took the suggested page
             s = replace(s, keystone=advice.page.keystone)
@@ -1144,6 +1332,42 @@ class BuildData:
             self.failed.pop("ProBuilds", None)
         self.pro[cid] = [ProGame(*g) for g in games]
 
+    def _load_damage(self, cid: int) -> None:
+        file, champ = f"damage_{cid}.json", self.champions[cid]
+        cached = self.live._read(file)
+        if not cached or cached[1] >= DAMAGE_FRESH_HOURS * 3600 or "amount" not in cached[0]:
+            name = "wukong" if champ["id"] == "MonkeyKing" else champ["id"].lower()
+            try:
+                cached = (self._site("LoLalytics", LOLALYTICS.format(name), file, lambda page: vars(read_damage(page))), 0.0)
+            except Exception:
+                if not cached:
+                    raise
+                self.failed.pop("LoLalytics", None)
+        self.dealt[cid] = Mix(**cached[0])
+
+    def _load_cooldowns(self) -> None:
+        self._get_items()  # finds out the version
+        file = f"spells_{self.version}.json"
+        cached = self.live._read(file)
+        found = cached[0] if cached else {key: int(v["cooldown"][0]) for key, v in self.live.fetch(
+            f"{DDRAGON}/cdn/{self.version}/data/en_US/summoner.json")["data"].items() if v.get("cooldown")}
+        if not cached:
+            self._forget("spells_*.json")
+            self.live._write(file, found)
+        self.cooldowns = found
+
+    def _load_abilities(self, cid: int) -> None:
+        self._get_items()  # finds out the version
+        file, champ = f"abilities_{self.version}_{cid}.json", self.champions[cid]["id"]
+        cached = self.live._read(file)
+        if cached:
+            self.abilities[cid] = [Ability(key, name, picture, tuple(deals)) for key, name, picture, deals in cached[0]]
+            return
+        found = read_abilities(self.live.fetch(f"{DDRAGON}/cdn/{self.version}/data/en_US/champion/{champ}.json")["data"][champ])
+        self._forget(f"abilities_*_{cid}.json")
+        self.live._write(file, [[a.key, a.name, a.picture, a.deals] for a in found])
+        self.abilities[cid] = found
+
     def _load_overview(self, cid: int) -> None:
         patch = self.live.patch_ready().result()
         self._get_items()
@@ -1170,6 +1394,14 @@ class BuildData:
 
     def tree_icon(self, tree: int, send: Callable[[str, bytes], None]) -> None:
         self._picture(f"tree {tree}", f"{DDRAGON}/cdn/img/{self.runes.tree_icons[tree]}", send)
+
+    def ability_icon(self, ability: Ability, send: Callable[[str, bytes], None]) -> None:
+        self._picture(ability_name(ability), f"{DDRAGON}/cdn/{self.version}/img/{quote(ability.picture)}", send)
+
+    def spell_icon(self, spell: str, send: Callable[[str, bytes], None]) -> None:
+        """A summoner spell's. (Its version is known once the items are loaded.)"""
+        if self.version:
+            self._picture(f"spell {spell}", f"{DDRAGON}/cdn/{self.version}/img/spell/{spell}.png", send)
 
     def _picture(self, name: str, url: str, send: Callable[[str, bytes], None]) -> None:
         def job() -> None:

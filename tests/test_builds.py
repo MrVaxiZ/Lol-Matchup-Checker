@@ -9,14 +9,14 @@ from dataclasses import replace
 import pytest
 
 from lol_matchup_checker import ingame
-from lol_matchup_checker.builds import (Behind, BuildData, Fighter, Items, Situation, is_behind, read_overview, read_probuilds, read_teams,
+from lol_matchup_checker.builds import (Behind, BuildData, Fighter, Items, Situation, is_behind, damage_mix, read_abilities, read_damage, read_overview, read_probuilds, read_teams,
                                         suggest)
 from lol_matchup_checker.data import Lane
 from lol_matchup_checker.deeplol import Account, People
 from lol_matchup_checker.live import LiveData
 from lol_matchup_checker.runes import Runes, Setup, advise, read_mid, tidy
 
-from fake_builds import (CHAMP, CHAMPIONS, ITEM, ITEMS_RAW, ROLE_KEY, RUNE, RUNES_RAW, FakeDeepLol, mid_page, FakeGame, game_data, overview, page, probuilds_page,
+from fake_builds import (ABILITIES_RAW, CHAMP, CHAMPIONS, DEALT, ITEM, ITEMS_RAW, ROLE_KEY, RUNE, RUNES_RAW, FakeDeepLol, mid_page, FakeGame, game_data, lolalytics_page, overview, page, probuilds_page,
                          with_builds)
 from fake_ugg import make_fetch
 
@@ -629,7 +629,7 @@ def test_catch_up_build_of_a_chosen_player():
 
 def their_damage(*enemies, before=None):
     return read_teams(Situation(fighter("Darius"), Lane.TOP, [], [fighter(*e) for e in enemies], 500, 600.0,
-                                shown=before and (before.physical, before.ways)), ITEMS)
+                                shown=before and (before.physical, before.mixes)), ITEMS)
 
 
 def test_their_damage_stays_put_while_they_shop():
@@ -649,16 +649,17 @@ def test_their_damage_follows_who_goes_the_other_way():
     magic = their_damage(*team, ["Kai'Sa", "Needlessly Large Rod"], before=start)
     attack = their_damage(*team, ["Kai'Sa", "B. F. Sword"], before=start)
     assert magic.physical < start.physical < attack.physical
-    assert magic.going == {"magic": ["Kai'Sa"]} and attack.going == {"physical": ["Kai'Sa"]}
+    assert magic.going == {"Kai'Sa": "AP"} and attack.going == {"Kai'Sa": "AD"}
+    both = their_damage(*team, ["Kai'Sa", "Needlessly Large Rod", "B. F. Sword"], before=start)
+    assert both.going == {"Kai'Sa": "hybrid"} and magic.physical < both.physical < attack.physical
     # a Varus is physical, until he isn't
     start = their_damage(*team, ["Varus"])
-    assert their_damage(*team, ["Varus", "B. F. Sword"], before=start).physical == start.physical
-    half = their_damage(*team, ["Varus", "Needlessly Large Rod"], before=start)
-    full = their_damage(*team, ["Varus", "Nashor's Tooth", "Rabadon's Deathcap"], before=half)
-    assert full.physical < half.physical < start.physical and full.going == {"magic": ["Varus"]}
-    assert start.physical - full.physical >= 0.1
+    usual = their_damage(*team, ["Varus", "B. F. Sword"], before=start)
+    assert usual.physical == start.physical and not usual.going
+    full = their_damage(*team, ["Varus", "Nashor's Tooth", "Rabadon's Deathcap"], before=start)
+    assert start.physical - full.physical >= 0.1 and full.going == {"Varus": "AP"}
     # and an Ahri with attack damage (it happens)
-    assert their_damage(["Ahri", "Trinity Force", "Black Cleaver"]).going == {"physical": ["Ahri"]}
+    assert their_damage(["Ahri", "Trinity Force", "Black Cleaver"]).going == {"Ahri": "AD"}
     assert their_damage(["Darius"], ["Lee Sin"], ["Jinx"]).physical > 0.85 and their_damage(["Ahri"], ["Leona"]).physical < 0.2
 
 
@@ -679,9 +680,12 @@ def test_watcher_reports_changes_only(monkeypatch):
         assert got == []  # still on the loading screen
         server.data = game_data("Darius", ALLIES, ENEMIES)
         wait(lambda: len(got) == 1)
-        server.data = {**server.data, "gameData": {**server.data["gameData"], "gameTime": 62}}
+        server.data = {**server.data, "gameData": {**server.data["gameData"], "gameTime": 60.4}}
         time.sleep(0.1)
         assert len(got) == 1  # only the clock moved
+        server.data = {**server.data, "gameData": {**server.data["gameData"], "gameTime": 40}}  # it stood still for a while: paused
+        wait(lambda: len(got) == 2)
+        got.pop()
         server.data = game_data("Darius", [("Darius", "TOP", ["Phage"]), *ALLIES[1:]], ENEMIES)
         wait(lambda: len(got) == 2)
         assert got[1].me.items == [ITEM["Phage"]]
@@ -694,3 +698,122 @@ def test_watcher_reports_changes_only(monkeypatch):
 
 def test_fixture_is_riots_format():
     assert json.dumps(ITEMS_RAW)[:9] == '{"data": ' and len(CHAMPIONS) > 170
+
+
+def test_what_their_damage_consists_of():
+    dealt = {CHAMP[name]["key"]: read_damage(lolalytics_page(*DEALT[slug])) for name, slug in
+             (("Darius", "darius"), ("Kai'Sa", "kaisa"), ("Zed", "zed"), ("Leona", "leona"))}
+    kinds = lambda name, *bought: (lambda mix, way: (mix.percent(), way))(  # noqa: E731
+        *damage_mix(CHAMP[name], [ITEM[i] for i in bought], ITEMS, dealt))
+    assert kinds("Darius") == ({"AD": 77, "TD": 23}, "")  # no AP at all: not shown
+    assert kinds("Darius", "Black Cleaver") == kinds("Darius")
+    assert kinds("Kai'Sa") == ({"AD": 58, "AP": 42}, "")  # so little true damage doesn't matter
+    (mix, way), (other, other_way) = kinds("Kai'Sa", "Nashor's Tooth"), kinds("Kai'Sa", "B. F. Sword")
+    assert (way, other_way) == ("AP", "AD") and mix["AP"] >= 75 and other["AD"] >= 75
+    assert all(v % 5 == 0 for v in [*mix.values(), *other.values()])  # worked out: not more exact than it is
+    assert kinds("Kai'Sa", "Dagger", "Long Sword") == kinds("Kai'Sa")  # too early to tell
+    for text in ("<title>Just a moment...</title>", "Physical Damage: 12"):
+        with pytest.raises(ValueError):
+            read_damage(text)
+
+
+def test_which_abilities_deal_what():
+    def deals(name, kind):
+        return "".join(a.key[0] for a in read_abilities(ABILITIES_RAW[name]) if kind in a.deals)
+    kinds = lambda name: [deals(name, k) for k in ("AD", "AP", "TD")]  # noqa: E731
+    assert kinds("Darius") == ["PQW", "", "R"] and kinds("Shaco") == ["PQ", "WER", ""]
+    assert kinds("Camille") == ["QWE", "R", "Q"]  # one ability can deal two kinds
+    assert kinds("Vayne") == ["QE", "", "W"]  # her R gives attack damage, it doesn't deal any
+    assert kinds("Kassadin") == ["", "QWER", ""]  # his passive takes less magic damage
+    assert kinds("Fiora") == ["QE", "W", "PR"] and kinds("Nunu")[2] == ""  # his Q's true damage is for monsters
+    assert [a.name for a in read_abilities(ABILITIES_RAW["Darius"])][-1] == "Noxian Guillotine"
+
+
+def enemy_team(*enemies, hide=(), **now):
+    """Real averages and Riot's real texts. enemies: (name, bought, Fighter's other fields)."""
+    dealt = {CHAMP[ABILITIES_RAW[i]["id"]]["key"] if i in CHAMP else next(c["key"] for c in CHAMPIONS if c["id"] == i):
+             read_damage(lolalytics_page(*DEALT[i.lower()])) for i in ABILITIES_RAW if i.lower() in DEALT}
+    abilities = {c["key"]: read_abilities(ABILITIES_RAW[c["id"]]) for c in CHAMPIONS if c["id"] in ABILITIES_RAW and c["name"] not in hide}
+    team = [Fighter(CHAMP[name], [ITEM[i] for i in bought], **more) for name, bought, more in enemies]
+    return read_teams(Situation(fighter("Jinx"), Lane.ADC, [], team, dealt=dealt, abilities=abilities, **now), ITEMS)
+
+
+def test_only_damage_they_really_have_in_this_game():
+    def aatrox(*bought, **more):
+        t = enemy_team(("Aatrox", bought, more))
+        return t.mixes["Aatrox"].percent(), [(x.what, getattr(x.of, "name", x.of)) for x in t.sources["Aatrox"]["TD"]]
+    # 5% true damage on average, but none of his abilities deals any: only if he has something that does
+    without = {"AD": 92, "AP": 8}
+    assert aatrox() == aatrox(spells=("SummonerFlash", "SummonerTeleport")) == (without, [])
+    assert aatrox(spells=("SummonerFlash", "SummonerDot")) == ({"AD": 87, "AP": 8, "TD": 5}, [("spell", "SummonerDot")])
+    assert aatrox(spells=("SummonerFlash", "SummonerSmite")) == (without, [])  # doesn't work on champions until it's upgraded
+    assert aatrox(spells=("SummonerFlash", "SummonerSmite+"))[1] == [("spell", "SummonerSmite+")]
+    assert aatrox("Bastionbreaker")[1] == [("item", "Bastionbreaker")] and aatrox("Shadowflame", "Black Cleaver")[1] == []
+    assert aatrox(keystone=RUNE["First Strike"])[1] == [("rune", RUNE["First Strike"])] and aatrox(keystone=RUNE["Conqueror"])[1] == []
+    # Cheap Shot isn't shown in the game: possible, so it's said, but it doesn't count
+    t = enemy_team(("Zed", [], {"trees": (8100, 8200)}), ("Aatrox", [], {"trees": (8000, 8400)}))
+    assert t.mixes["Zed"].maybe and not t.mixes["Aatrox"].maybe and "TD" not in t.mixes["Zed"].percent()
+    # what's in the ability texts needs nothing else
+    assert enemy_team(("Darius", [], {})).mixes["Darius"].percent() == {"AD": 77, "TD": 23}
+    assert enemy_team(("Darius", [], {}), hide=("Darius",)).mixes["Darius"].source == "guess"  # not checked yet
+
+
+def test_all_together_is_the_sum_of_the_averages():
+    t = enemy_team(("Darius", [], {}), ("Leona", [], {"spells": ("SummonerDot",)}))
+    ad, ap, td = (sum(DEALT[n][k] for n in ("darius", "leona")) for k in range(3))
+    assert t.total.source == "games" and t.total.percent() == {"AD": round(100 * ad / (ad + ap + td)), "AP": 20, "TD": 18}
+    t = enemy_team(("Darius", [], {}), ("Kai'Sa", ["Nashor's Tooth"], {}))
+    assert t.total.source == "items" and t.going == {"Kai'Sa": "AP"}  # no average for an AP Kai'Sa
+    adaptive = enemy_team(("Kai'Sa", ["Nashor's Tooth"], {"keystone": RUNE["Electrocute"]})).sources["Kai'Sa"]
+    assert [x.what for x in adaptive["AP"]] == ["ability", "ability", "rune", "item"]
+
+
+def test_which_items_deal_damage_themselves():
+    deals = {i.name: "".join(sorted(i.deals)) for i in ITEMS.by_id.values()}
+    assert {n: deals[n] for n in ("Blade of The Ruined King", "Thornmail", "Bastionbreaker", "Black Cleaver", "Morellonomicon", "Shadowflame",
+                                  "Tear of the Goddess", "Ardent Censer", "Heartsteel", "Force of Nature", "Long Sword")} == {
+        "Blade of The Ruined King": "AD", "Thornmail": "AP", "Bastionbreaker": "TD", "Black Cleaver": "", "Morellonomicon": "", "Shadowflame": "",
+        "Tear of the Goddess": "", "Ardent Censer": "AP", "Heartsteel": "AD", "Force of Nature": "", "Long Sword": ""}
+
+
+def test_summoner_spells_whatever_the_language():
+    data = game_data("Darius", [("Darius", "TOP", [])], [("Lee Sin", "JUNGLE", []), ("Zed", "MIDDLE", [])])
+    game = ingame.read_game(data)
+    assert game.me.spells == ("SummonerFlash", "SummonerTeleport") and game.me.trees == (8000, 8400)
+    assert game.enemies[0].spells == ("SummonerFlash", "SummonerSmite") and game.enemies[1].spells[1] == "SummonerDot"
+    spells = data["allPlayers"][1]["summonerSpells"]
+    spells["summonerSpellTwo"]["rawDisplayName"] = "GeneratedTip_SummonerSpell_SummonerSmiteAvatarOffensive_DisplayName"
+    spells["summonerSpellOne"] = {"displayName": "?"}
+    assert ingame.read_game(data).enemies[0].spells == ("SummonerSmite+",)
+    del data["allPlayers"][1]["summonerSpells"]
+    assert ingame.read_game(data).enemies[0].spells == ()
+
+
+def test_damage_is_loaded_once_and_kept(data):
+    urls, wukong = [], {**CHAMP["Darius"], "id": "MonkeyKing", "name": "Wukong", "key": 62}
+    get = lambda url: (urls.append(url), page(url))[1]  # noqa: E731
+    b = BuildData(data, [*CHAMPIONS, wukong], page=get)
+    for _ in range(3):
+        for cid in (62, CHAMP["Zed"]["key"]):
+            b.prefetch_damage(cid)
+        wait(lambda: len(b.dealt) == 2)
+    assert sorted(urls) == ["https://lolalytics.com/lol/wukong/build/", "https://lolalytics.com/lol/zed/build/"]
+    zed = CHAMP["Zed"]["key"]
+    wait(lambda: zed in b.abilities)
+    assert b.dealt[62].percent() == {"AD": 79, "AP": 13, "TD": 8}
+    b2 = BuildData(data, CHAMPIONS, page=lambda url: pytest.fail(url))
+    b2._load_damage(CHAMP["Zed"]["key"])
+    again = LiveData(data.names_by_id, "16.24.1", fetch=lambda url: pytest.fail(url), cache_dir=data.dir)
+    b3 = BuildData(again, CHAMPIONS, page=lambda url: pytest.fail(url))
+    b3._load_abilities(zed)
+    assert b3.abilities[zed] == b.abilities[zed]
+    again.close()
+    assert b2.dealt == {CHAMP["Zed"]["key"]: b.dealt[CHAMP["Zed"]["key"]]}
+
+
+def test_the_games_clock_goes_on(monkeypatch):
+    now = [50.0]
+    monkeypatch.setattr(ingame.time, "monotonic", lambda: now[0])
+    game = ingame.read_game(game_data("Darius", [("Darius", "TOP", [])], [], seconds=600.5))
+    now[0] += 12
+    assert game.clock == 612.5 and game.seconds == 600.5

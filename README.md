@@ -85,8 +85,19 @@ your lane opponent locks in. You don't need to type anything.
   runes: it uses the games played with the keystone you took. The next item is at the top, with what to buy right now for
   the gold you have. The reason is written under each item, and it follows what everyone buys. The first time, it asks whether
   to keep showing it. Summoner's Rift only.
-- **Their damage:** the bar next to it shows how much of the enemies' damage is physical and how much magic. It follows
-  champions who can go either way, like Kai'Sa, as soon as what they buy makes it clear, and says who it is.
+- **What you're up against:** one line per enemy, with how much of their damage is physical (AD), magic (AP) and true damage
+  (TD, which ignores armor and magic resist), and what else matters: tanky, squishy, heals, shields, stuns, crits.
+  - The numbers are averages from many real games of that champion ([LoLalytics](https://lolalytics.com)). The game doesn't show
+    what the enemies really deal, so they're not a measurement of your game, but they're checked against it: AP and TD only count
+    if something deals them, like an ability, Ignite, an item or the keystone. Point at a number to see exactly what.
+  - The game doesn't show small runes. If someone may have Cheap Shot or Sudden Impact, it says **TD?** and doesn't count it.
+  - If someone who can go either way, like Shaco or Kai'Sa, makes up their mind, or anyone builds something else than usual, a
+    **Notice!** says so ("Shaco goes AP"). There's no average for that, so it then says "mostly AP" instead of numbers.
+  - The border around each icon shows what they deal most: orange for AD, blue for AP, purple for both.
+- **Summoner spells** are next to everyone's portrait. In champ select only your team's: League hides the enemies' until the game.
+- **Summoner spell timer:** off until you switch it on under **⚙ Options**. Saw someone use a summoner spell? Click it in the app: it
+  counts down and shows when it's back on the game's clock. It takes the spell's normal cooldown minus 5 seconds, the time you
+  need to get to the app. Clicked by mistake? Click again. The app can't see by itself when a spell is used.
 - **Behind in lane?** If your lane opponent gets clearly ahead (about 700 gold, or two levels), the screen says by how much and
   changes the next two items: ones that protect you from that opponent, and cheaper ones. Armor or magic resist parts are bought
   first. They're still only items really built on your champion, and once you've caught up the usual build is back. The game

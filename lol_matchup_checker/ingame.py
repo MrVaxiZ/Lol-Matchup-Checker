@@ -8,13 +8,15 @@ from __future__ import annotations
 
 import http.client
 import os
+import re
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from .data import Lane
 from .lcu import Credentials, Http
-from .live import position_lane
+from .live import SPELL_NAMES, position_lane
 
 PATH = "/liveclientdata/allgamedata"
 EVERY_SECONDS = 2.0
@@ -30,6 +32,8 @@ class GamePlayer:
     keystone: int = 0
     riot_id: str = ""
     level: int = 0
+    spells: tuple[str, ...] = ()  # summoner spells; one that was upgraded has a "+" after it
+    trees: tuple[int, ...] = ()  # both rune trees (of the runes themselves, the game only shows the keystone)
     earned: int = 0  # gold from minions, kills and assists, roughly (the game only shows your own gold)
 
 
@@ -38,7 +42,13 @@ class Game:
     allies: list[GamePlayer]  # you included
     enemies: list[GamePlayer]
     gold: int
-    seconds: float
+    seconds: float  # the game's own clock, when it was read
+    read_at: float = 0.0  # time.monotonic() at that moment
+
+    @property
+    def clock(self) -> float:
+        """The game's clock now."""
+        return self.seconds + time.monotonic() - self.read_at
 
     @property
     def me(self) -> GamePlayer | None:
@@ -54,6 +64,18 @@ class Game:
 def _earned(scores) -> int:
     s = scores if isinstance(scores, dict) else {}
     return round(21 * float(s.get("creepScore") or 0) + 300 * int(s.get("kills") or 0) + 100 * int(s.get("assists") or 0))
+
+
+def _spells(raw) -> tuple[str, ...]:
+    """Their names are translated, but not the keys: "GeneratedTip_SummonerSpell_SummonerDot_DisplayName".
+    Upgraded ones have a longer key, like "SummonerSmiteAvatarOffensive"."""
+    out = []
+    for one in ("summonerSpellOne", "summonerSpellTwo"):
+        key = str(((raw or {}).get(one) or {}).get("rawDisplayName") or "")
+        m = re.search("(" + "|".join(SPELL_NAMES) + r")(\w*?)(?:_DisplayName)?$", key)
+        if m:
+            out.append(m[1] + ("+" if m[2] else ""))
+    return tuple(out)
 
 
 def read_game(raw) -> Game | None:
@@ -72,10 +94,13 @@ def read_game(raw) -> Game | None:
                                                       bool(ids & {p.get("riotId"), p.get("summonerName")}),
                                                       int(((p.get("runes") or {}).get("keystone") or {}).get("id") or 0),
                                                       "" if p.get("isBot") else str(p.get("riotId") or ""),
-                                                      int(p.get("level") or 0), _earned(p.get("scores")))))
+                                                      int(p.get("level") or 0), _spells(p.get("summonerSpells")),
+                                                      tuple(int(t["id"]) for k in ("primaryRuneTree", "secondaryRuneTree")
+                                                            if (t := (p.get("runes") or {}).get(k)) and t.get("id")),
+                                                      _earned(p.get("scores")))))
         team = next(t for t, p in players if p.me)
         return Game([p for t, p in players if t == team], [p for t, p in players if t != team],
-                    int(active.get("currentGold") or 0), float(info.get("gameTime") or 0))
+                    int(active.get("currentGold") or 0), float(info.get("gameTime") or 0), time.monotonic())
     except (KeyError, TypeError, ValueError, StopIteration, AttributeError):
         return None
 
@@ -101,7 +126,7 @@ class GameWatcher:
             self._stop = None
 
     def _run(self, stop: threading.Event) -> None:
-        http_, last = Http(self.creds, timeout=3.0), None
+        http_, last, started = Http(self.creds, timeout=3.0), None, 0.0
         try:
             while not stop.is_set():
                 try:
@@ -111,9 +136,10 @@ class GameWatcher:
                 if game and not stop.is_set():
                     # gold comes in all the time: only every 50 matters
                     lane = [(p.level, p.earned // 100) for p in (game.me, game.opponent) if p]
-                    seen = ([(p.champion, p.lane, p.items) for p in game.allies + game.enemies], lane, game.gold // 50, game.seconds < 90)
-                    if seen != last:
-                        last = seen
+                    seen = ([(p.champion, p.lane, p.items, p.spells) for p in game.allies + game.enemies], lane, game.gold // 50, game.seconds < 90)
+                    begin = game.read_at - game.seconds  # moves if the game was paused
+                    if seen != last or abs(begin - started) > 1:
+                        last, started = seen, begin
                         self.on_game(game)
                 stop.wait(EVERY_SECONDS)
         finally:

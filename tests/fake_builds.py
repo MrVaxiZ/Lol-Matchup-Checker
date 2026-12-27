@@ -17,6 +17,7 @@ from lol_matchup_checker.ugg_data import NotFound
 
 FIXTURES = Path(__file__).parent / "fixtures"
 ITEMS_RAW = json.loads((FIXTURES / "items.json").read_text(encoding="utf-8"))
+ABILITIES_RAW = json.loads((FIXTURES / "abilities.json").read_text(encoding="utf-8"))  # Riot's texts of a few champions
 RUNES_RAW = json.loads((FIXTURES / "runes.json").read_text(encoding="utf-8"))
 RUNE = {r["name"]: r["id"] for t in RUNES_RAW for slot in t["slots"] for r in slot["runes"]}
 CHAMPIONS_RAW = json.loads((FIXTURES / "champions.json").read_text(encoding="utf-8"))
@@ -93,11 +94,27 @@ def overview(name: str, role: str = "4", games: int = 20000) -> dict:
 ROLE_KEY = {"Darius": "4", "Jinx": "3", "Ahri": "5"}
 
 
+# physical, magic and true damage per game on LoLalytics, patch 16.24
+DEALT = {"darius": (17385, 62, 5053), "shaco": (7914, 10655, 3604), "wukong": (15072, 2579, 1454), "kaisa": (14775, 10725, 422),
+         "aatrox": (21511, 1955, 1138), "sejuani": (10381, 6691, 977), "zed": (25448, 1046, 2513), "leona": (2777, 6544, 709)}
+
+
+def lolalytics_page(ad: int, ap: int, td: int) -> str:
+    rows = zip(("Physical", "Magic", "True", "Total"), (ad, ap, td, ad + ap + td))
+    return ("<h2>Stats</h2>" + "".join(f'<div class="x"><div q:key="1">{k} Damage:</div><div><!--t=1a-->{n:,}<!----></div><div>59 / 173</div></div>'
+                                       for k, n in rows) + "<div>Damage Taken:</div><div>43,019</div>")
+
+
 def page(url: str) -> bytes:
     """Like ugg_data._get_bytes, for ProBuilds pages and item pictures."""
     if "/champions/details/" in url:
         name = next(c["name"] for c in CHAMPIONS if c["id"] == url.rsplit("/", 1)[1])
         return probuilds_page(name, styles=name in STYLES).encode()
+    if url.startswith("https://lolalytics.com/lol/"):
+        slug = url.split("/")[4]
+        if slug not in DEALT:
+            raise NotFound(url)
+        return lolalytics_page(*DEALT[slug]).encode()
     if url.startswith("https://mid.gg/"):
         path = url[len("https://mid.gg"):]
         if path == "/streamers":
@@ -225,6 +242,13 @@ def with_builds(fetch, deeplol=None):
             return deeplol(url)
         if url.endswith("/item.json"):
             return ITEMS_RAW
+        if "/data/en_US/champion/" in url:
+            champ = url.rsplit("/", 1)[1].removesuffix(".json")
+            if champ not in ABILITIES_RAW:
+                raise NotFound(url)
+            return {"data": {champ: ABILITIES_RAW[champ]}}
+        if url.endswith("/summoner.json"):
+            return {"data": {f"Summoner{k}": {"cooldown": [n]} for k, n in COOLDOWNS.items()}}
         if url.endswith("/runesReforged.json"):
             return RUNES_RAW
         if "/overview/" in url:
@@ -236,6 +260,17 @@ def with_builds(fetch, deeplol=None):
 
 # ------------------------------------------------------------------ Riot's in-game data
 
+SPELL_OF = {"TOP": "SummonerTeleport", "JUNGLE": "SummonerSmite", "MIDDLE": "SummonerDot", "BOTTOM": "SummonerHeal", "UTILITY": "SummonerDot"}
+
+
+COOLDOWNS = {"Barrier": 180, "Boost": 240, "Dot": 180, "Exhaust": 240, "Flash": 300, "Haste": 240, "Heal": 240, "Smite": 15, "Teleport": 300}
+
+
+def summoner_spell(key: str) -> dict:
+    return {"displayName": f"translated {key}", "rawDescription": f"GeneratedTip_SummonerSpell_{key}_Description",
+            "rawDisplayName": f"GeneratedTip_SummonerSpell_{key}_DisplayName"}
+
+
 def game_data(me: str, allies: list[tuple], enemies: list[tuple], gold: float = 500, seconds: float = 60, map_number: int = 11,
               keystone: str = "Conqueror") -> dict:
     """allies (you included) and enemies: (champion, position, [item names]), maybe with (level, minions, kills, deaths)."""
@@ -244,7 +279,9 @@ def game_data(me: str, allies: list[tuple], enemies: list[tuple], gold: float = 
         return {"championName": f"translated {name}", "rawChampionName": f"game_character_displayname_{CHAMP[name]['id']}",
                 "riotId": f"{team}{n}#EUW", "summonerName": f"{team}{n}#EUW", "team": team, "position": position, "level": level,
                 "isBot": False, "isDead": False, "scores": {"kills": kills, "deaths": deaths, "assists": 0, "creepScore": minions},
-                "runes": {"keystone": {"displayName": keystone, "id": RUNE[keystone]}},
+                "runes": {"keystone": {"displayName": keystone, "id": RUNE[keystone]}, "primaryRuneTree": {"id": 8000}, "secondaryRuneTree": {"id": 8400}},
+                "summonerSpells": {"summonerSpellOne": summoner_spell("SummonerFlash"),
+                                   "summonerSpellTwo": summoner_spell(SPELL_OF.get(position, "SummonerDot"))},
                 "items": [{"itemID": ITEM[i], "displayName": i, "slot": k, "count": 1, "price": 1} for k, i in enumerate(items)]}
     players = [player("ORDER", n, *p) for n, p in enumerate(allies)] + [player("CHAOS", n, *p) for n, p in enumerate(enemies)]
     mine = next(p for p in players if p["rawChampionName"].endswith("_" + CHAMP[me]["id"]))

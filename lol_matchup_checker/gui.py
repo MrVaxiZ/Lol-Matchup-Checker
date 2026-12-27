@@ -22,6 +22,7 @@ import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable
 from pathlib import Path
 
 import tkinter as tk
@@ -421,6 +422,42 @@ class ScrollFrame(tk.Frame):
 
     def to_top(self) -> None:
         self.canvas.yview_moveto(0)
+
+
+class Popup:
+    """A small box next to something while the mouse is on it. fill(box) puts the content into it."""
+
+    def __init__(self, px: Callable[[float], int]):
+        self.px = px
+        self.top: tk.Toplevel | None = None
+        self.key = None  # what it's about
+
+    def show(self, by: tk.Widget, key, fill: Callable[[tk.Frame], None], x: int | None = None) -> None:
+        """x: where in `by` it's about (its left side if not given)."""
+        if self.open() and self.key == key:
+            return
+        self.hide()
+        px, self.key = self.px, key
+        self.top = top = tk.Toplevel(by)  # goes away with it
+        top.wm_overrideredirect(True)
+        top.attributes("-topmost", True)
+        box = tk.Frame(top, bg=C["card"], highlightthickness=px(1), highlightbackground=C["gold_dim"])
+        box.pack()
+        fill(box)
+        top.update_idletasks()
+        left = min(by.winfo_rootx() + (px(10) if x is None else x), by.winfo_screenwidth() - top.winfo_reqwidth() - px(8))
+        y = by.winfo_rooty() + by.winfo_height() + px(6)
+        if y + top.winfo_reqheight() > by.winfo_screenheight():
+            y = by.winfo_rooty() - top.winfo_reqheight() - px(6)
+        top.geometry(f"+{max(0, left)}+{max(0, y)}")
+
+    def open(self) -> bool:
+        return bool(self.top and self.top.winfo_exists())
+
+    def hide(self) -> None:
+        if self.open():
+            self.top.destroy()
+        self.top = None
 
 
 class FlatButton(tk.Label):

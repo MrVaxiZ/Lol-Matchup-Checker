@@ -7,6 +7,7 @@ of time (live.LiveData), so the screen only does lookups in memory when it matte
 
 from __future__ import annotations
 
+import math
 import queue
 import threading
 import time
@@ -14,9 +15,9 @@ import tkinter as tk
 from dataclasses import dataclass
 
 from .data import CHAMP_ALIASES, Lane, champion_slug
-from .live import Answer, Draft, LiveData, lobby_lane, parse_session
+from .live import SPELL_NAMES, Answer, Draft, LiveData, lobby_lane, parse_session
 from .lcu import Http, Watcher
-from .gui import C, FlatButton, WakingQueue
+from .gui import C, FlatButton, Popup, WakingQueue
 from .options_gui import OptionsWindow
 from .player import team_gaps
 from .builds import Behind, Build, BuildData, Fighter, Situation, is_behind
@@ -35,6 +36,7 @@ PHASES = {"Lobby": "in the lobby", "Matchmaking": "in queue", "ReadyCheck": "mat
           "GameStart": "game starting", "InProgress": "in game", "EndOfGame": "after the game", "None": "connected"}
 
 IN_GAME = ("GameStart", "InProgress", "Reconnect")
+REACTION_SECONDS = 5  # from seeing a summoner spell used to clicking it in the app
 
 HELP = {
     "order": "Best first. A win rate from few games is mostly luck, so it counts less: 58% over 100 games can rank "
@@ -53,9 +55,13 @@ HELP = {
              "depends on both teams: their damage, tanks, healing, shields and crit, and what your own team lacks. "
              "The later the item, the more the teams decide.\n\nIt follows what everyone buys during the game. "
              "The yellow lines say why an item fits this game.",
-    "damage": "Worked out from what the enemy champions usually do and what they buy. Some can go either way, like Kai'Sa: "
-              "as soon as it's clear which way, the bar moves and it says so below.\n\nSomeone who's ahead counts more, "
-              "supports and tanks less.",
+    "damage": "AD = physical damage, armor protects you.\nAP = magic damage, magic resist protects you.\n"
+              "TD = true damage: armor and magic resist do nothing, only more health helps.\n\n"
+              "The numbers are averages from many real games of that champion (LoLalytics), not a measurement of this one: the game "
+              "doesn't show what the enemies really deal. AP and TD are only counted if something in this game deals them: an "
+              "ability, Ignite, an item or the keystone. Point at a number to see what.\n\n"
+              "If someone builds another way than usual, or can go both ways like Shaco, there's no average for that: then it says what "
+              "they deal most, from what they buy. A ~ means it's worked out with one of those in it.",
     "behind": "Compared with whoever plays your role on the other team. The game doesn't show the enemy's gold, so it's worked out "
               "from minions, kills, assists and items.\n\nThe next two items are then cheaper ones and ones that protect you "
               "from this opponent, still only what's really built on your champion. Once you've caught up, it's the usual build again.",
@@ -71,6 +77,11 @@ HELP = {
 }
 
 
+def clock(seconds: float) -> str:
+    """Like the game writes it: 14:05."""
+    return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
+
+
 class HelpTip:
     """A small round "?" that explains something on hover (or click)."""
 
@@ -84,33 +95,16 @@ class HelpTip:
         else:
             self.w.create_oval(1, 1, size - 1, size - 1, fill=C["card"], outline=C["muted"])
         self.w.create_text(size / 2, size / 2 + 0.5, text="?", fill=C["text"], font=(screen.f["small"][0], 7, "bold"))
-        self.tip: tk.Toplevel | None = None
+        self.tip = Popup(screen.px)
         self.w.bind("<Enter>", lambda e: self.show())
-        self.w.bind("<Leave>", lambda e: self.hide())
-        self.w.bind("<Button-1>", lambda e: self.hide() if self.tip else self.show())
+        self.w.bind("<Leave>", lambda e: self.tip.hide())
+        self.w.bind("<Button-1>", lambda e: self.tip.hide() if self.tip.open() else self.show())
 
     def show(self) -> None:
-        if self.tip or not self.w.winfo_exists():
-            return
         px = self.screen.px
-        self.tip = tk.Toplevel(self.w)
-        self.tip.wm_overrideredirect(True)
-        self.tip.attributes("-topmost", True)
-        tk.Label(self.tip, text=self.text, justify="left", wraplength=px(330), bg=C["card"], fg=C["text"],
-                 font=self.screen.f["body"], padx=px(12), pady=px(10), highlightthickness=px(1),
-                 highlightbackground=C["gold_dim"]).pack()
-        self.tip.update_idletasks()
-        x = self.w.winfo_rootx() + px(10)
-        y = self.w.winfo_rooty() + self.w.winfo_height() + px(6)
-        x = min(x, self.w.winfo_screenwidth() - self.tip.winfo_width() - px(8))
-        if y + self.tip.winfo_height() > self.w.winfo_screenheight():
-            y = self.w.winfo_rooty() - self.tip.winfo_height() - px(6)
-        self.tip.geometry(f"+{max(0, x)}+{max(0, y)}")
-
-    def hide(self) -> None:
-        if self.tip:
-            self.tip.destroy()
-            self.tip = None
+        self.tip.show(self.w, self.text, lambda box: tk.Label(
+            box, text=self.text, justify="left", wraplength=px(330), bg=C["card"], fg=C["text"], font=self.screen.f["body"],
+            padx=px(12), pady=px(10)).pack())
 
 
 @dataclass
@@ -158,8 +152,10 @@ class LiveState:
         self.build_tips = tk.BooleanVar(value=bool(live.get("build_tips", True)))
         self.behind_tips = tk.BooleanVar(value=bool(live.get("behind_tips", True)))
         self.behind_asked = bool(live.get("behind_asked"))
+        self.spell_timers = tk.BooleanVar(value=bool(live.get("spell_timers", False)))  # click a summoner spell to time it
+        self.timers: dict[tuple[str, str], int] = {}  # (whose, summoner spell) -> when it's back, on the game's clock
         self.was_behind = False  # the lane opponent was ahead a moment ago
-        self.their_damage: tuple | None = None  # (enemies, (share of physical damage, who builds what)) as shown
+        self.their_damage: tuple | None = None  # (enemies, (share of physical damage, each one's mix)) a moment ago
         self.build_asked = bool(live.get("build_asked", False))
         self.rune_tips = tk.BooleanVar(value=bool(live.get("rune_tips", True)))
         self.rune_asked = bool(live.get("rune_asked", False))
@@ -181,7 +177,7 @@ class LiveState:
                                      "team_tips": self.team_tips.get(), "build_tips": self.build_tips.get(),
                                      "build_asked": self.build_asked, "behind_tips": self.behind_tips.get(),
                                      "behind_asked": self.behind_asked, "rune_tips": self.rune_tips.get(),
-                                     "rune_asked": self.rune_asked, "rune_import": self.rune_import.get(), "like": self.like, "region": self.region,
+                                     "rune_asked": self.rune_asked, "rune_import": self.rune_import.get(), "spell_timers": self.spell_timers.get(), "like": self.like, "region": self.region,
                                      "typed": self.typed})
 
     def pool(self, lane: Lane) -> list[str]:
@@ -241,6 +237,9 @@ class LiveState:
         names = list(self.pool(lane))
         if self.draft:
             names += [self.name(cid) for cid in self.draft.enemy_ids]
+            if self.build_tips.get():  # so it's there when the game starts
+                for cid in self.draft.enemy_ids:
+                    self.builds.prefetch_damage(cid)
             if self.draft.me and (self.draft.me.champion or self.draft.me.intent):
                 names.append(self.name(self.draft.me.champion or self.draft.me.intent))
             if self.draft.me and self.draft.me.locked and (self.build_tips.get() or self.rune_tips.get()):
@@ -355,6 +354,27 @@ class LiveState:
             if self.importing.state != "done" or self.importing.runes != state.advice.page.perks:  # else you just did it
                 self.import_runes(state.champ, state.advice.page)
 
+    # ---- summoner spells you've seen someone use
+
+    def can_time(self, spell: str) -> bool:
+        """Smite has charges, so there's nothing to wait for."""
+        return bool(self.spell_timers.get() and self.game and self.builds.cooldowns.get(spell, 0) > 60)
+
+    def click_spell(self, who: str, spell: str) -> None:
+        """It was just used. Or, if its timer is running, that was a mistake."""
+        if self.timers.pop((who, spell), None) is None and self.can_time(spell):
+            self.timers[who, spell] = round(self.game.clock) + self.builds.cooldowns[spell] - REACTION_SECONDS
+
+    def spell_left(self, who: str, spell: str) -> int:
+        """Seconds until it's back, 0 if no timer is running."""
+        back = self.timers.get((who, spell))
+        if back is None or not self.game:
+            return 0
+        left = math.ceil(back - self.game.clock)
+        if left <= 0:
+            del self.timers[who, spell]
+        return max(0, left)
+
     def situation(self) -> Situation | None:
         """Both teams in the running game. While it loads, the teams from champ select."""
         if self.phase not in IN_GAME or not self.build_tips.get() or not self.data:
@@ -368,16 +388,17 @@ class LiveState:
                 return None
 
             def team(players) -> list[Fighter]:
-                return [Fighter(known[p.champion], p.items, p.lane, self.builds.tags.get(p.riot_id.lower(), ("", "")))
+                return [Fighter(known[p.champion], p.items, p.lane, p.spells, p.keystone, p.trees,
+                                self.builds.tags.get(p.riot_id.lower(), ("", "")))
                         for p in players if not p.me and p.champion in known]
 
             enemies = team(game.enemies)
-            return Situation(Fighter(me, game.me.items), game.me.lane or lane or self.lane()[0], team(game.allies),
+            return Situation(Fighter(me, game.me.items, spells=game.me.spells), game.me.lane or lane or self.lane()[0], team(game.allies),
                              enemies, game.gold, game.seconds, game.me.keystone, self.behind(game), self.shown_damage(enemies))
         if draft and draft.me and draft.me.champion in self.builds.champions:
             by_key = self.builds.champions
-            return Situation(Fighter(by_key[draft.me.champion]), lane or self.lane()[0],
-                             [Fighter(by_key[p.champion]) for p in draft.allies if not p.me and p.champion in by_key],
+            return Situation(Fighter(by_key[draft.me.champion], spells=draft.me.spells), lane or self.lane()[0],
+                             [Fighter(by_key[p.champion], spells=p.spells) for p in draft.allies if not p.me and p.champion in by_key],
                              [Fighter(by_key[c]) for c in draft.enemy_ids if c in by_key])
         return None
 
@@ -392,10 +413,14 @@ class LiveState:
     def build(self, s: Situation) -> Build | str:
         cid = s.me.champ["key"]
         self.prefetch_builds(cid)
+        if self.spell_timers.get():
+            self.builds.prefetch_cooldowns()
+        for f in s.enemies:
+            self.builds.prefetch_damage(f.champ["key"])
         like = self.like_for(cid)
         build = self.builds.suggest(s, like)
         if build and s.gold is not None:
-            self.their_damage = _champions(s.enemies), (build.teams.physical, build.teams.ways)
+            self.their_damage = _champions(s.enemies), (build.teams.physical, build.teams.mixes)
         return build or ("failed" if self.builds.gave_up(cid, like[0]) else "loading")
 
     def option_changed(self, var: tk.BooleanVar) -> None:
@@ -448,6 +473,8 @@ class LiveState:
         if kind == "status":
             self.status = data
         elif kind == "phase":
+            if data not in IN_GAME:
+                self.timers.clear()
             if data == "ChampSelect" != self.phase:
                 self.importing, self.imported_for = Import(), None
             self.phase = data or "None"
@@ -534,7 +561,9 @@ class LiveScreen:
         self.s: LiveState = app.live
         self.f, self.px, self.C = app.f, app.px, C
         self.sig: dict[str, object] = {}
+        self.next_second: str | None = None  # the running timers' next look
         self.build_view, self.rune_view = BuildView(self), RuneView(self)
+        self.tip = Popup(self.px)
         self.build()
         self.redraw()
         self._warm = [c["name"] for c in app.champions]
@@ -599,6 +628,7 @@ class LiveScreen:
         self.right = Sheet(tk.Frame(side, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["line"]))
         self.right.widget.pack(fill="both", expand=True)
         self.split: bool | None = None
+        self.tight = False  # no room for a time next to a summoner spell
         self.room, self.narrow = 12, False  # lines of the counter list that fit; little width: leave out what matters least
         self.right.widget.bind("<Configure>", self._resized)
         self._halves(True)
@@ -620,8 +650,8 @@ class LiveScreen:
         old = [self.sig.pop("counters", None)] if room != self.room else []
         if narrow != self.narrow:
             old += [self.sig.pop(part, None) for part in ("results", "counters", "header")]
-        self.room, self.narrow = room, narrow
-        if any(old) or "runes" in self.sig:
+        self.room, self.narrow, self.tight = room, narrow, event.width < self.px(535)
+        if any(old) or "runes" in self.sig or "build" in self.sig:
             self.app.root.after_idle(lambda: self.app.live_screen is self and self.redraw())
 
     def _show_setup(self, on: bool) -> None:
@@ -651,6 +681,14 @@ class LiveScreen:
         Label(head, text=title, font=self.f["btn"], fg=self.C[color], bg=self.C["panel"]).pack(side="left")
         return head
 
+    def spells_loaded(self, spells) -> bool:
+        """Are the pictures of these summoner spells there? If not, get them."""
+        missing = [x for x in {spell.rstrip("+") for spell in spells} if champion_slug(f"spell {x}") not in self.app.icons.raw]
+        for spell in missing:
+            if self.s.builds:
+                self.s.builds.spell_icon(spell, lambda name, data: self.app.events.put(("icon", name, data)))
+        return not missing
+
     def _team_strip(self, card: Node) -> Node:
         """Five places of the same width."""
         strip = Frame(card, bg=self.C["panel"])
@@ -659,14 +697,62 @@ class LiveScreen:
             strip.grid_columnconfigure(n, weight=1, uniform="five")
         return strip
 
-    def _player(self, strip: Node, n: int, name: str | None, border: str, title: str, title_color: str) -> Node:
-        """One of the five: the portrait and the name. Returns the cell, for the line below."""
+    def _player(self, strip: Node, n: int, name: str | None, border: str, title: str, title_color: str, spells=(), whose: str = "") -> Node:
+        """One of the five: the portrait, the summoner spells and the name. Returns the cell, for the line below.
+        whose: the summoner spells can be clicked to time them."""
         cell = Frame(strip, bg=self.C["panel"])
         cell.grid(row=0, column=n, sticky="n")
-        self._icon_tile(cell, name, self.px(42), self.C[border], self.C["panel"]).pack()
-        Label(cell, text=title if len(title) <= 13 else title[:12] + "…", font=self.f["small"], fg=self.C[title_color],
-              bg=self.C["panel"]).pack(pady=(self.px(2), 0))
+        top = Frame(cell, bg=self.C["panel"])
+        top.pack()
+        self._icon_tile(top, name, self.px(42), self.C[border], self.C["panel"]).pack(side="left")
+        if spells:
+            column = Frame(top, bg=self.C["panel"])
+            column.pack(side="left", padx=(self.px(3), 0))
+            for k, spell in enumerate(spells[:2]):
+                spell, size = spell.rstrip("+"), self.px(21)
+                left = self.s.spell_left(whose, spell) if whose else 0
+                photo = self.app.icons.get(f"spell {spell}", size, grey=bool(left)) or self.app.icons.blank(size)
+                time_ = {"text": clock(left) if left else "", "font": self.f["cell"], "fg": self.C["gold"]}
+                line = Frame(column, bg=self.C["panel"])
+                line.pack(anchor="w", pady=(self.px(2) if k else 0, 0))
+                icon = Label(line, image=photo, bg=self.C["panel"], bd=0, **({**time_, "compound": "center"} if self.tight and left else {}))
+                icon.pack(side="left")
+                parts = [icon]
+                if whose and self.s.spell_timers.get() and not self.tight:  # the room is kept free, so nothing moves when one starts
+                    parts.append(Label(line, bg=self.C["panel"], width=4, anchor="w", bd=0, **time_))
+                    parts[1].pack(side="left", padx=(self.px(3), 0))
+                if whose and self.s.can_time(spell):
+                    for part in parts:
+                        part.configure(cursor="hand2")
+                        part.bind("<Button-1>", lambda e, x=spell: self._click_spell(whose, x))
+                        part.bind("<Enter>", lambda e, x=spell: self._explain_spell(e.widget, whose, x))
+                        part.bind("<Leave>", lambda _e: self.tip.hide())
+        title = title if len(title) <= 13 else title[:12] + "…"
+        Label(cell, text=title, font=self.f["small"], fg=self.C[title_color], bg=self.C["panel"]).pack(
+            pady=(self.px(2), 0), padx=(0, self.beside(title, whose)))
         return cell
+
+    def beside(self, text: str, whose: str) -> int:
+        """What to keep free on the right of a text below a portrait, so it's in the middle of that and not of the times too."""
+        return max(0, min(self.px(33), self.px(108 - 7 * len(text)))) if whose and self.s.spell_timers.get() and not self.tight else 0
+
+    def _click_spell(self, whose: str, spell: str) -> None:
+        self.tip.hide()
+        self.s.click_spell(whose, spell)
+        self.redraw()
+
+    def _explain_spell(self, by: tk.Widget, whose: str, spell: str) -> None:
+        s, px = self.s, self.px
+        base, back = s.builds.cooldowns.get(spell, 0), s.timers.get((whose, spell))
+        text = (f"Back at {clock(back)} on the game's clock. Sooner with cooldown boots or Cosmic Insight.\nClick to stop the timer." if back else
+                f"Click when it's used: starts a timer of {clock(base - REACTION_SECONDS)}. That's its normal {clock(base)}, "
+                f"minus {REACTION_SECONDS} seconds for you to get here.")
+
+        def fill(box: tk.Frame) -> None:
+            tk.Label(box, text=SPELL_NAMES[spell], font=self.f["cell"], fg=C["gold"], bg=C["card"]).pack(anchor="w", padx=px(12), pady=(px(9), 0))
+            tk.Label(box, text=text, font=self.f["body"], fg=C["text"], bg=C["card"], justify="left", wraplength=px(280)).pack(
+                padx=px(12), pady=(px(3), px(9)))
+        self.tip.show(by, (whose, spell, back), fill)
 
     def like_menu(self, parent, champ: dict, changed=lambda: None) -> tk.Menu:
         """All pros, or one of the players who play this champion a lot."""
@@ -839,6 +925,22 @@ class LiveScreen:
 
     # ---- drawing
 
+    def paint_spells(self, situation: Situation) -> None:
+        """Both teams during the game. While a summoner spell's timer is running, only this is drawn every second."""
+        if self.next_second:
+            self.app.root.after_cancel(self.next_second)
+            self.next_second = None
+        if self._changed("spells", self.build_view.teams_key(situation)):
+            self.build_view.paint_teams(situation)
+        if self.s.timers and self.s.game:
+            wait = 1 - self.s.game.clock % 1  # they all end on a full second
+            self.next_second = self.app.root.after(int(1000 * wait) + 5, lambda: self._second(situation))
+
+    def _second(self, situation: Situation) -> None:
+        self.next_second = None
+        if self.app.live_screen is self and "build" in self.sig:
+            self.paint_spells(situation)
+
     def _changed(self, part: str, key) -> bool:
         if part in self.sig and self.sig[part] == key:
             return False
@@ -857,12 +959,14 @@ class LiveScreen:
                     self.sig.pop(part, None)  # they're drawn over now
                 self.paint_bans(lane, [])
                 self._halves(True)
-                self.build_view.paint_teams(situation)
+                self.sig.pop("spells", None)
                 self.build_view.paint_build(state, situation)
                 self.build_view.paint_why(state, situation)
+            self.paint_spells(situation)
             self.redraw_header(lane, source, "In game")
             return
         self.sig.pop("build", None)
+        self.sig.pop("spells", None)
         ans = s.answer()
         enemy = ans.enemy if ans else None
         d = s.data
@@ -874,7 +978,8 @@ class LiveScreen:
                    tuple(ans.missing) if ans else (), ans.my_pick if ans else None, bool(d and d.ranking), bool(s.draft), str(hints), s.status)
         cnt_key = (lane, enemy, tuple((r.champion, r.unavailable, r.usual) for r in ans.counters) if ans else (),
                    ans.counters_loading if ans else False)
-        draft_key = None if not s.draft else (tuple((p.champion, p.intent, p.locked, p.lane) for p in s.draft.allies + s.draft.enemies),
+        draft_key = None if not s.draft else (tuple((p.champion, p.intent, p.locked, p.lane, p.spells) for p in s.draft.allies + s.draft.enemies),
+                                               self.spells_loaded([x for p in s.draft.allies + s.draft.enemies for x in p.spells]),
                                                enemy, s.chosen_enemy, bool(d and d.ranking))
         new_enemy = bool(enemy and enemy != s.shown_enemy and at)
         runes = s.rune_state()
@@ -1008,7 +1113,7 @@ class LiveScreen:
         for n, p in enumerate(sorted(d.allies, key=lambda p: order.index(p.lane) if p.lane in order else 9)[:5]):
             cid = p.champion or p.intent
             name = s.name(cid) if cid else None
-            cell = self._player(strip, n, name, "gold" if p.me else "panel", name or "picking…", "text" if p.locked else "muted")
+            cell = self._player(strip, n, name, "gold" if p.me else "panel", name or "picking…", "text" if p.locked else "muted", p.spells)
             below(cell, "you" if p.me else LANE_LABELS.get(p.lane, ""), "gold" if p.me else "muted")
 
         head = self._team_head(theirs, "Enemy team", "red")
@@ -1022,12 +1127,12 @@ class LiveScreen:
             lanes = chances.get(p.champion) or {}
             best = max(lanes, key=lanes.get) if lanes else None
             hi = bool(name and name == enemy)
-            cell = self._player(strip, n, name, "gold" if hi else "panel", name or "", "text" if name else "muted")
+            cell = self._player(strip, n, name, "gold" if hi else "panel", name or "", "text" if name else "muted", p.spells)
             sure = best and lanes[best] >= 0.9
             below(cell, "your pick" if hi and s.chosen_enemy else "" if not best else LANE_LABELS[best] if sure else
                   f"{LANE_LABELS[best]}? {round(100 * lanes[best])}%", "gold" if hi else "muted")
             if name:  # enemies are clickable: "that one is my laner"
-                for w in [cell, *cell.children, *cell.children[0].children]:
+                for w in cell.everything():
                     w.configure(cursor="hand2")
                     w.bind("<Button-1>", lambda e, n=name: self.choose_enemy(n))
 

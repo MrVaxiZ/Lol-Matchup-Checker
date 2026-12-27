@@ -58,6 +58,9 @@ class Node:
     def cget(self, option: str):
         return self.cfg[option]
 
+    def everything(self) -> list[Node]:
+        return [self, *(n for child in self.children for n in child.everything())]
+
     def configure(self, **cfg) -> None:
         changed = {k: v for k, v in cfg.items() if k not in self.cfg or self.cfg[k] != v}
         self.cfg.update(changed)

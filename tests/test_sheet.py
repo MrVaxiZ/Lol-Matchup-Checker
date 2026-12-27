@@ -318,9 +318,10 @@ def test_their_damage_is_remembered_during_a_game(app):
     ready_in_game(app)
     s = app.live
     teams = s.build(s.situation()).teams
-    s.their_damage = (s.their_damage[0], (teams.physical - 0.07, teams.ways))  # what's on the screen, a little off by now
-    assert s.build(s.situation()).teams.physical == teams.physical - 0.07
-    s.their_damage = ((1, 2, 3), (0.1, teams.ways))  # other enemies: another game
+    off = teams.physical - 0.07
+    s.their_damage = (s.their_damage[0], (off, teams.mixes))  # what's on the screen, a little off by now
+    assert s.build(s.situation()).teams.physical == off
+    s.their_damage = ((1, 2, 3), (off, teams.mixes))  # other enemies: another game
     assert s.build(s.situation()).teams.physical == teams.physical
 
 
@@ -379,7 +380,7 @@ def test_options_window(app):
     window = OptionsWindow(app)
     app.root.update()
     switches = [w for w in everything(window.top) if isinstance(w, Switch)]
-    assert len(switches) == 10 and [c["name"] for c, _b in window.likes] == s.pool(s.lane()[0])
+    assert len(switches) == 11 and [c["name"] for c, _b in window.likes] == s.pool(s.lane()[0])
     switches[0].event_generate("<Button-1>")
     app.root.update()
     assert not s.ban_tips.get() and s.ban_asked and app.settings.data["live"]["ban_tips"] is False  # saved, and no need to ask
@@ -462,3 +463,92 @@ def test_runes_go_into_league(app, tmp_path):
         s.rune_import.set(False)
         s.watcher.creds, s.watcher.connected = None, False
         s.set_like(122, "", "")
+
+
+def test_point_at_a_number_to_see_the_abilities(app):
+    s, view = app.live, app.live_screen.build_view
+    ready_in_game(app)
+    in_game(app, 300)
+    settle(app, lambda: len(s.builds.dealt) >= 5 and {238, 266, 145, 89} <= set(s.builds.abilities))
+    app.live_screen.redraw()
+    app.root.update()
+    shown = lambda: [w.cget("text") for w in everything(view.tip.top) if isinstance(w, tk.Label) and w.cget("text")]  # noqa: E731
+    numbers = [w for w in everything(app.live_screen.right.widget) if isinstance(w, tk.Label) and w.cget("text")[-2:] in ("AD", "AP", "TD")]
+    numbers.sort(key=lambda w: (w.winfo_rooty(), w.winfo_rootx()))
+    # true damage only for Zed and Leona, who have Ignite: not for Aatrox (Teleport) and Sejuani (Smite, not upgraded yet)
+    assert len(numbers) == 3 + 2 + 2 + 3 + 2 + 3
+    seen = []
+    for w in numbers:
+        w.event_generate("<Enter>")
+        app.root.update()
+        seen.append(shown())
+        w.event_generate("<Leave>")
+        assert not view.tip.open()
+    assert seen[0][0] == "Who deals physical damage" and "Zed" in seen[0] and "87%" in seen[0]
+    assert [x for x in seen if x[0] == "Who deals true damage"] == [["Who deals true damage", "Zed", "9%", "Leona", "7%", "of their own damage"]]
+    zed = next(x for x in seen if x[0] == "Zed's physical damage")
+    assert zed[1:] == ["Q", "Razor Shuriken", "E", "Shadow Slash", "R", "Death Mark", "and basic attacks"]
+    assert ["Zed's true damage", "Ignite"] in seen
+    numbers[0].event_generate("<Enter>")
+    in_game(app, 340)  # a redraw while it's open: it stays, and goes away with what it belongs to
+    app.live_screen.redraw()
+    app.root.update()
+    assert view.tip.open()
+    champ_select(app)
+    app.live_screen.redraw()
+    app.root.update()
+    assert not view.tip.open()
+
+
+def test_click_a_summoner_spell_to_time_it(app, monkeypatch):
+    s, screen = app.live, app.live_screen
+    now = [1000.0]
+    monkeypatch.setattr(ingame.time, "monotonic", lambda: now[0])
+    ready_in_game(app)
+    in_game(app, 300, seconds=555.4)
+    screen.redraw()
+    app.root.update()
+
+    def clickable():
+        return [w for w in everything(screen.teams.widget) if isinstance(w, tk.Label) and str(w.cget("cursor")) == "hand2"]
+
+    def texts():
+        return [w.cget("text") for w in everything(screen.teams.widget) if isinstance(w, tk.Label) and w.cget("text")]
+    assert not s.spell_timers.get() and not clickable()  # only if you switched it on
+    try:
+        s.spell_timers.set(True)
+        screen.redraw()
+        settle(app, lambda: s.builds.cooldowns)
+        screen.redraw()
+        app.root.update()
+        assert "click a spell when it's used" in texts()
+        assert len({(w.winfo_rootx(), w.winfo_rooty()) for w in clickable() if w.cget("image")}) == 8 + 10 - 2  # not yours, and no Smite
+        s.click_spell("enemy Zed", "SummonerSmite")
+        assert not s.timers
+        s.click_spell("enemy Zed", "SummonerFlash")
+        assert s.timers == {("enemy Zed", "SummonerFlash"): 555 + 300 - 5}  # on the game's clock: 14:10
+        screen.redraw()
+        app.root.update()
+        assert "4:55" in texts() and "Flash 14:10" in texts() and "click a spell when it's used" not in texts()
+        build, moved = everything(screen.left.widget), [w.winfo_rootx() for w in everything(screen.teams.widget)]
+        now[0] += 61
+        screen.redraw()
+        app.root.update()
+        assert "3:54" in texts() and everything(screen.left.widget) == build
+        assert [w.winfo_rootx() for w in everything(screen.teams.widget)] == moved  # nothing jumps around
+        s.click_spell("enemy Zed", "SummonerDot")
+        screen.redraw()
+        assert any(t.startswith("I ") and "F 14:10" in t for t in texts())
+        s.click_spell("enemy Zed", "SummonerDot")  # a mistake
+        assert list(s.timers) == [("enemy Zed", "SummonerFlash")]
+        in_game(app, 340, seconds=616.4)  # the game says the same time
+        assert s.spell_left("enemy Zed", "SummonerFlash") == 234
+        now[0] += 234
+        screen.redraw()
+        assert not s.timers and "Flash 14:10" not in texts()
+        s.click_spell("enemy Zed", "SummonerFlash")
+        s.handle("phase", "EndOfGame", 0.0)
+        assert not s.timers
+    finally:
+        s.spell_timers.set(False)
+        s.timers.clear()

@@ -200,7 +200,7 @@ def session(my_lane="jungle", allies=(), enemies=(), bans=(), my_ban=None):
     """allies: [(position, championId, locked)], me = index 1; enemies: [championId or 0].
     my_ban: None (no ban for you), 0 (you still have to ban) or the champion id you banned."""
     my_team = [{"cellId": i, "assignedPosition": pos, "championId": cid if locked else 0,
-                "championPickIntent": 0 if locked else cid} for i, (pos, cid, locked) in enumerate(allies)]
+                "championPickIntent": 0 if locked else cid, "spell1Id": 4, "spell2Id": 11 if pos == "jungle" else 14} for i, (pos, cid, locked) in enumerate(allies)]
     their = [{"cellId": 5 + i, "assignedPosition": "", "championId": cid, "championPickIntent": 0} for i, cid in enumerate(enemies)]
     actions = [[{"actorCellId": c["cellId"], "championId": c["championId"], "completed": True, "type": "pick"}]
                for c in my_team + their if c["championId"]]

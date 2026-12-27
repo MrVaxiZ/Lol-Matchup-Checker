@@ -82,6 +82,11 @@ def selftest() -> int:
             last = ", ".join(i.name for i in items.finished(games[0]["items"])) if games else "none"
             return f"{who}; RaiderGO: {len(games)} latest Darius games, last one: {last}; pros seen on the way: {len(people.known)}"
         online("DeepLoL", latest)
+
+        def dealt():
+            page = ugg_data._get_bytes(builds.LOLALYTICS.format("shaco")).decode("utf-8", "replace")
+            return "Shaco's damage: " + ", ".join(f"{v}% {k}" for k, v in builds.read_damage(page).percent().items())
+        online("LoLalytics", dealt)
         online("u.gg builds", players)
         return f"{sum(i.finished for i in items.by_id.values())} finished items, patch {version}"
 
