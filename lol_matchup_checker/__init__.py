@@ -1,3 +1,3 @@
 """LoL Matchup Checker - u.gg matchup scraper built on Scrapling."""
 
-__version__ = "2.2.5"
+__version__ = "2.2.6"
