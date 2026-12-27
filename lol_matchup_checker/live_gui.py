@@ -888,6 +888,7 @@ class LiveScreen:
     # ---- actions
 
     def refresh(self) -> None:
+        self.app.updates.check()
         self.s.refresh()
         self.redraw()
 

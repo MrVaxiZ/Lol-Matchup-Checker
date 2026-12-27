@@ -131,7 +131,8 @@ close it, right-click the icon and choose **Quit**. It hardly uses any CPU while
 - The window opens where you left it: same monitor, position and size, maximized or not. If that monitor isn't
   connected, it opens on your main one.
 - Only one copy runs at a time: opening the app again brings the open window to the front.
-- **Updates:** when a new version is out, the app asks whether to update. **Update now** downloads it, checks it
+- **Updates:** the app looks for a new version when it starts, when you open its window, and every 15 minutes. **⚙ Options → Check for
+  updates** looks right away and shows which version you have. When a new version is out, the app asks whether to update. **Update now** downloads it, checks it
   against GitHub's checksum, replaces the .exe and restarts, keeping your champions and settings. **Skip this
   version** stays quiet until the next one. It never asks during champ select.
 - A full run takes seconds, and every run gets u.gg's latest numbers.

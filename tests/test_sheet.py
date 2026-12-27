@@ -156,7 +156,7 @@ def app(root, tmp_path_factory):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setenv("LMC_LOCKFILE", str(tmp_path / "none"))
     monkeypatch.setattr(gui.ChampionCatalog, "start", lambda self: None)
-    monkeypatch.setattr(update_gui, "Updates", lambda app: SimpleNamespace(check=lambda: None))
+    monkeypatch.setattr(update_gui, "Updates", lambda app: SimpleNamespace(check=lambda *_a: None, window_opened=lambda: None, release=None))
     monkeypatch.setattr(gui.single, "listen", lambda show: None)
     monkeypatch.setattr(live_gui.Watcher, "start", lambda self: None)
     monkeypatch.setattr(ingame.GameWatcher, "start", lambda self: None)
@@ -386,7 +386,13 @@ def test_options_window(app):
     app.root.update()
     assert not s.ban_tips.get() and s.ban_asked and app.settings.data["live"]["ban_tips"] is False  # saved, and no need to ask
     switches[0].event_generate("<Button-1>")
+    window.update_btn._command()
+    assert window.update_btn.cget("text") == "Checking…"
+    for result, text in (("newest", "newest version"), ("failed", "Try again")):
+        window._looked_for_updates(result)
+        assert text in window.update_btn.cget("text")
     window.top.destroy()
+    window._looked_for_updates("newest")  # closed in the meantime
     s.on_top.set(True)  # the switches are gone, the settings aren't
     s.on_top.set(False)
     assert s.ban_tips.get()

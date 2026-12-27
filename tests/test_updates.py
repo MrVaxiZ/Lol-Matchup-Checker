@@ -220,3 +220,64 @@ def test_update_now_takes_the_newest_one(updates, web, exe, monkeypatch, now, ge
         u.handle(what, value)
     assert u.state == "ready" and u.release.version == titles[-1] == gets
     assert asked[-1].endswith(f"/v{gets}/{updater.ASSET}") and u.new.read_bytes() == NEW_EXE
+
+
+def test_looks_again_while_the_app_is_open(updates, web, monkeypatch):
+    """It used to look only once after the start: an app that stayed open never heard of a new version."""
+    monkeypatch.setattr(update_gui.threading, "Thread", lambda target, daemon, args=(): types.SimpleNamespace(start=lambda: target(*args)))
+    monkeypatch.setattr(update_gui, "__version__", "2.1.6")
+    delays = []
+
+    def make(answer):
+        u, asked = updates(), web(answer)
+        u.app.root.after = lambda ms, fn: (delays.append(ms), u.app.waiting.append(fn))
+        u.app.events = types.SimpleNamespace(put=lambda e: u.handle(e[1], e[2]))
+        return u, asked
+    u, asked = make(github("2.1.6"))
+    u._regularly()
+    assert len(asked) == 1 and u.log == [] and delays == [update_gui.CHECK_EVERY_MS]
+    asked = web(github("2.1.7"))
+    u.app.tick()
+    assert u.log == ["offer"] and u.release.version == "2.1.7"
+    u.close()  # "Later"
+    u.app.tick()
+    u.check()
+    assert u.log.count("offer") == 1  # not every quarter of an hour
+    web(github("2.1.8"))
+    u.check()
+    assert u.log.count("offer") == 2 and u.release.version == "2.1.8"
+
+    u, _asked = make(OSError("offline"))  # e.g. started with Windows, before the internet was there
+    delays.clear()
+    u.log.clear()
+    u.check()
+    u.check()
+    assert delays == [update_gui.RETRY_MS]  # one retry, not one for each
+    web(github("2.1.7"))
+    u.app.tick()
+    assert u.log == ["offer"]
+
+
+def test_asked_by_hand(updates, web, monkeypatch):
+    monkeypatch.setattr(update_gui.threading, "Thread", lambda target, daemon, args=(): types.SimpleNamespace(start=lambda: target(*args)))
+    monkeypatch.setattr(update_gui, "__version__", "2.1.6")
+    u, told = updates(skipped="2.1.7"), []
+    u.app.events = types.SimpleNamespace(put=lambda e: u.handle(e[1], e[2]))
+    for answer in (github("2.1.6"), OSError("offline"), github("2.1.7")):
+        web(answer)
+        u.check(told.append)
+    assert told == ["newest", "failed", "found"] and u.log == ["offer"]  # also a version you skipped before
+
+
+def test_opening_the_window_looks_too(updates, web, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(update_gui.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(update_gui.threading, "Thread", lambda target, daemon, args=(): types.SimpleNamespace(start=lambda: target(*args)))
+    u, asked = updates(), web(github("2.1.0"))
+    u.app.events = types.SimpleNamespace(put=lambda e: u.handle(e[1], e[2]))
+    u.window_opened()
+    u.window_opened()
+    assert len(asked) == 1
+    now[0] += 61
+    u.window_opened()
+    assert len(asked) == 2

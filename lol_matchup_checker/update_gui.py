@@ -8,13 +8,18 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 import tkinter as tk
+from collections.abc import Callable
 from pathlib import Path
 
 from . import __version__, single, updater
 from .gui import C, FlatButton
 
 CHECK_AFTER_MS = 1500  # after the window is up, so it doesn't slow the start down
+CHECK_EVERY_MS = 15 * 60_000  # the app can be open all day (GitHub allows 60 questions an hour)
+RETRY_MS = 2 * 60_000  # GitHub didn't answer, or the internet wasn't there yet
+RECENT_SECONDS = 60  # asked just now: no need to ask again when the window is opened
 TICK_MS = 400
 
 
@@ -26,33 +31,69 @@ class Updates:
         self.card: tk.Frame | None = None
         self.state = "idle"  # idle, waiting (to be shown), offer, downloading, ready (to restart), error
         self.cancel = threading.Event()
-        app.root.after(CHECK_AFTER_MS, self.check)
+        self.put_off = ""  # "Later": not again before the app is started again or there's an even newer one
+        self.asked_at = float("-inf")
+        self.tidied = self.retrying = False
+        app.root.after(CHECK_AFTER_MS, self._regularly)
 
-    def check(self) -> None:
-        """Ask GitHub, unless there's already something on the screen or on its way."""
-        if self.state == "idle":
-            threading.Thread(target=self._check, daemon=True).start()
+    def _regularly(self) -> None:
+        self.check()
+        self.app.root.after(CHECK_EVERY_MS, self._regularly)
 
-    def _check(self) -> None:  # in the background
-        if updater.can_replace_itself():
+    def check(self, tell: Callable[[str], None] | None = None) -> None:
+        """Ask GitHub, unless there's already something on the screen or on its way.
+        tell: asked by hand. Gets "newest", "found" or "failed", and versions you skipped count too."""
+        if self.state in ("idle", "waiting"):
+            self.asked_at = time.monotonic()
+            threading.Thread(target=self._check, args=(tell,), daemon=True).start()
+        elif tell:
+            tell("found")
+
+    def _retry(self) -> None:
+        if not self.retrying:
+            self.retrying = True
+
+            def again() -> None:
+                self.retrying = False
+                self.check()
+            self.app.root.after(RETRY_MS, again)
+
+    def window_opened(self) -> None:
+        """Also when you start the app although it's already running: then only its window comes to the front."""
+        if time.monotonic() - self.asked_at > RECENT_SECONDS:
+            self.check()
+
+    def _check(self, tell: Callable[[str], None] | None = None) -> None:  # in the background
+        first, self.tidied = not self.tidied, True
+        if first and updater.can_replace_itself():
             updater.discard(self.exe)  # a download that was interrupted last time
         try:
             release = updater.find_update(__version__)
-            if release:
-                self.app.events.put(("update", "found", release))
-        except Exception:  # noqa: BLE001 - offline, GitHub down...: just ask again next time
-            pass
-        if updater.can_replace_itself():
+            self.app.events.put(("update", "checked", ("found" if release else "newest", release, tell)))
+        except Exception:  # noqa: BLE001 - offline, GitHub down...
+            self.app.events.put(("update", "checked", ("failed", None, tell)))
+        if first and updater.can_replace_itself():
             updater.clean_up(self.exe)
 
     # ---- what happens when
 
     def handle(self, what: str, value) -> None:
         """Events from the background threads, in the window's thread."""
-        if what == "found":
+        if what == "checked":
+            result, release, tell = value
+            if release:
+                if tell:  # you asked: then "skip" and "later" don't count any more
+                    self.put_off = ""
+                    self.app.settings.put("skip_version", None)
+                self.handle("found", release)
+            elif result == "failed" and not tell:
+                self._retry()
+            if tell:
+                tell(result)
+        elif what == "found":
             self.release = value
             self.app.paint_update_link()
-            if self.app.settings.data.get("skip_version") != value.version:
+            if value.version not in (self.app.settings.data.get("skip_version"), self.put_off):
                 self.offer()
         elif what == "newer":  # than the one in the pop-up
             self.release = value
@@ -77,7 +118,7 @@ class Updates:
         return self.app.running or self.app.hidden or bool(self.app.live and (self.app.live.draft or self.app.live.phase == "ChampSelect"))
 
     def offer(self) -> None:
-        if self.state in ("idle", "waiting") and self.release:
+        if self.state == "idle" and self.release:  # (waiting: it's shown as soon as it can be)
             self.state = "waiting"
             self._tick()
 
@@ -99,6 +140,8 @@ class Updates:
 
     def close(self, state: str = "idle") -> None:
         self.cancel.set()
+        if state == "idle" and self.release:
+            self.put_off = self.release.version
         self.state = state
         self._hide()
 

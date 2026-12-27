@@ -957,6 +957,7 @@ class App:
         root = self.root
         self.hidden = False
         self.refresh_if_old()
+        self.updates.window_opened()
         root.deiconify()
         self.window.shown()
         root.lift()

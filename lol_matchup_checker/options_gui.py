@@ -5,6 +5,7 @@ from __future__ import annotations
 import tkinter as tk
 from collections.abc import Callable
 
+from . import __version__
 from .gui import C, FlatButton
 
 
@@ -74,8 +75,12 @@ class OptionsWindow:
             for champ in pool[:10]:
                 button = self._choice(right, champ["name"], "", lambda b, c=champ: screen.like_menu(b, c, self.refresh), champ["name"])
                 self.likes.append((champ, button))
-        FlatButton(top, "Done", top.destroy, bg=C["gold"], fg="#10151a", hover="#e0c48a", font=self.f["btn"], padx=px(22)).pack(
-            anchor="e", padx=px(20), pady=px(16))
+        bottom = tk.Frame(top, bg=C["panel"])
+        bottom.pack(fill="x", padx=px(20), pady=px(16))
+        FlatButton(bottom, "Done", top.destroy, bg=C["gold"], fg="#10151a", hover="#e0c48a", font=self.f["btn"], padx=px(22)).pack(side="right")
+        self._text(bottom, f"Version {__version__}", "small", "muted").pack(side="left")
+        self.update_btn = FlatButton(bottom, "Check for updates", self._look_for_updates, bg=C["panel"], font=self.f["small"], padx=px(8), pady=px(4))
+        self.update_btn.pack(side="left", padx=px(8))
         self.refresh()
         top.update_idletasks()
         x = root.winfo_rootx() + (root.winfo_width() - top.winfo_reqwidth()) // 2
@@ -130,6 +135,20 @@ class OptionsWindow:
             mark = self.app.icons.badge(self.s.status_of(champ["key"]), self.px(16))
             name = self.s.like_for(champ["key"])[1] or "All pros"
             button.configure(text=f"  {name}  ▾" if mark else f"{name}  ▾", image=mark or "", compound="left")
+
+    def _look_for_updates(self) -> None:
+        self.update_btn.configure(text="Checking…")
+        self.app.updates.check(self._looked_for_updates)
+
+    def _looked_for_updates(self, result: str) -> None:
+        if not self.top.winfo_exists():
+            return
+        if result == "found" and not self.app.updates.busy():
+            self.top.destroy()  # the pop-up is there now
+            return
+        self.update_btn.configure(text={"newest": "✓ You have the newest version", "failed": "GitHub didn't answer. Try again",
+                                        "found": f"Version {self.app.updates.release.version} is out: it's offered after champ select"
+                                        if result == "found" else ""}[result])
 
     def _redraw(self) -> None:
         if self.app.live_screen:
