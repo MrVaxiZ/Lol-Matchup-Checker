@@ -817,3 +817,29 @@ def test_the_games_clock_goes_on(monkeypatch):
     game = ingame.read_game(game_data("Darius", [("Darius", "TOP", [])], [], seconds=600.5))
     now[0] += 12
     assert game.clock == 612.5 and game.seconds == 600.5
+
+
+def test_watcher_says_when_the_game_stops_answering(monkeypatch):
+    monkeypatch.setattr(ingame, "EVERY_SECONDS", 0.02)
+    server, got = FakeGame(), []
+    w = ingame.GameWatcher(got.append, port=server.port, protocol="http")
+    w.start()
+    try:
+        time.sleep(0.15)
+        assert got == []  # the loading screen isn't a lost connection
+        server.data = data = game_data("Darius", ALLIES, ENEMIES)
+        wait(lambda: len(got) == 1)
+        server.data = None
+        wait(lambda: len(got) == 2)
+        assert got[1].lost and got[1].enemies == got[0].enemies
+        time.sleep(0.1)
+        assert len(got) == 2  # said once
+        server.data = data
+        wait(lambda: len(got) == 3)
+        assert not got[2].lost and not got[2].over
+        server.data = {**data, "events": {"Events": [{"EventID": 0, "EventName": "GameStart"}, {"EventID": 9, "EventName": "GameEnd"}]}}
+        wait(lambda: len(got) == 4)
+        assert got[3].over
+    finally:
+        w.stop()
+        server.server.shutdown()

@@ -4,6 +4,7 @@ import gc
 import io
 import random
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -271,7 +272,7 @@ def test_every_change_looks_like_drawn_from_scratch(app):
         lambda: champ_select(app, LOCKED, aatrox), lambda: champ_select(app, LOCKED),
         lambda: in_game(app, 300), lambda: in_game(app, 1200), lambda: in_game(app, 500, seconds=20),
         lambda: in_game(app, 700, theirs=ahead), lambda: in_game(app, 200, theirs=ahead, items=("Doran's Shield", "Phage", "Boots")),
-        lambda: setattr(s, "draft", None) or setattr(s, "phase", "None"),
+        lambda: setattr(s, "draft", None) or setattr(s, "phase", "None") or s.forget_game(),
         lambda: s.set_like(122, "mid:raidergo", "RaiderGO"), lambda: s.set_like(122, "", ""),
         lambda: s.set_like(122, "riot:EUW1:Nobody#1", "Nobody"),
         lambda: setattr(s, "build_asked", not s.build_asked), lambda: setattr(s, "rune_asked", not s.rune_asked),
@@ -552,3 +553,70 @@ def test_click_a_summoner_spell_to_time_it(app, monkeypatch):
     finally:
         s.spell_timers.set(False)
         s.timers.clear()
+
+
+def test_the_game_stays_on_the_screen_when_its_over_or_gone(app, monkeypatch):
+    s, screen = app.live, app.live_screen
+    monkeypatch.setattr(s.watcher, "refresh", lambda: None)
+    ready_in_game(app)
+
+    def news(kind, data):
+        s.handle(kind, data, 0.0)
+        screen.redraw()
+        app.root.update()
+
+    def title():
+        return screen.title_lbl.cget("text"), str(screen.title_lbl.cget("fg"))
+
+    def cards():
+        return [w.cget("text") for part in ("left", "right") for w in everything(getattr(screen, part).widget) if isinstance(w, tk.Label)]
+
+    def start(seconds=700):
+        news("phase", "ChampSelect")
+        champ_select(app)
+        screen.redraw()
+        assert title()[0] == "Champ select" and not s.game
+        news("session", None)
+        news("phase", "GameStart")
+        news("phase", "InProgress")
+        in_game(app, 700, seconds=seconds)
+        news("game", s.game)
+        assert title() == ("In game", gui.C["gold"]) and "What to build" in cards()
+
+    start()
+    before = cards()
+    for phase in ("WaitingForStats", "PreEndOfGame", "EndOfGame", "None", "Lobby", "Matchmaking", "ReadyCheck"):  # a normal end
+        news("phase", phase)
+        assert title() == ("Game ended", gui.C["gold"]) and cards() == before, phase
+    start()  # champ select: the old one makes room
+    game = s.game
+    news("game", replace(game, lost=True))  # it stopped answering
+    assert title() == ("Disconnected", "#ff3b3b") and cards() == before
+    news("phase", "None")  # and the League client closed as well
+    assert title()[0] == "Disconnected" and cards() == before
+    news("phase", "Reconnect")
+    news("phase", "InProgress")
+    s.timers["enemy Zed", "SummonerFlash"] = 900
+    news("game", replace(game, seconds=760, read_at=time.monotonic()))
+    assert title()[0] == "In game" and s.timers  # back in the same game
+    news("phase", "None")  # only the League client crashed
+    assert title()[0] == "In game"
+
+    news("game", replace(game, lost=True))
+    screen.refresh_btn._command()
+    settle(app, lambda: s.data)
+    screen.redraw()
+    assert title()[0] == "Live" and not s.situation()  # forgotten
+    news("game", None)
+    news("game", replace(game, lost=True))  # too late
+    assert title()[0] == "Live"
+
+    start()
+    screen.refresh_btn._command()  # while it's running nothing goes away
+    app.root.update()
+    assert title()[0] == "In game" and "What to build" in cards()
+    news("phase", "EndOfGame")
+    news("phase", "GameStart")  # the next one without champ select, a custom game for example
+    assert not s.game and not s.over
+    s.phase = "None"
+    s.forget_game()

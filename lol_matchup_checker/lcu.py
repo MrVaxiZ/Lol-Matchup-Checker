@@ -329,6 +329,22 @@ class Watcher:
         if self.ws:
             self.ws.close()
 
+    def refresh(self) -> None:
+        """Ask for everything again, in the background."""
+        creds = self.creds
+
+        def work() -> None:
+            http_ = Http(creds)
+            try:
+                self._snapshot(http_)
+            except (OSError, ValueError, http.client.HTTPException):
+                pass  # not there: it's being looked for anyway
+            finally:
+                http_.close()
+        if self.connected and creds:
+            threading.Thread(target=work, daemon=True, name="refresh").start()
+            self._load_player()
+
     def _emit(self, kind: str, data, at: float | None = None) -> None:
         self.on_event(kind, data, at if at is not None else time.perf_counter())
         if kind == "phase":

@@ -36,6 +36,7 @@ PHASES = {"Lobby": "in the lobby", "Matchmaking": "in queue", "ReadyCheck": "mat
           "GameStart": "game starting", "InProgress": "in game", "EndOfGame": "after the game", "None": "connected"}
 
 IN_GAME = ("GameStart", "InProgress", "Reconnect")
+OVER = ("WaitingForStats", "PreEndOfGame", "EndOfGame")
 REACTION_SECONDS = 5  # from seeing a summoner spell used to clicking it in the app
 
 HELP = {
@@ -138,7 +139,9 @@ class LiveState:
         self.watcher = Watcher(lambda kind, data, at: self.q.put((kind, data, at)))
         self.watcher.start()
         self.game_watcher = GameWatcher(lambda game: self.q.put(("game", game, 0.0)))
-        self.game: Game | None = None  # who has what, while you're in a game
+        self.game: Game | None = None  # who has what. Stays after the game, until the next champ select or "Refresh"
+        self.over = False  # that game is over, for sure
+        self.latest_game: Game | None = None  # the same, but not forgotten: to know a new one from the same one again
         self.last_draft: Draft | None = None  # the champ select this game came from
         self.builds: BuildData | None = None
         self.record: dict[int, tuple[int, int]] = {}  # your own (wins, losses) per champion id, lately
@@ -358,7 +361,7 @@ class LiveState:
 
     def can_time(self, spell: str) -> bool:
         """Smite has charges, so there's nothing to wait for."""
-        return bool(self.spell_timers.get() and self.game and self.builds.cooldowns.get(spell, 0) > 60)
+        return bool(self.spell_timers.get() and self.game and not self.over and self.builds.cooldowns.get(spell, 0) > 60)
 
     def click_spell(self, who: str, spell: str) -> None:
         """It was just used. Or, if its timer is running, that was a mistake."""
@@ -375,9 +378,71 @@ class LiveState:
             del self.timers[who, spell]
         return max(0, left)
 
+    # ---- the game: running, over, or gone
+
+    def stage(self) -> str:
+        if self.over:
+            return "Game ended"
+        return "Disconnected" if self.phase == "Reconnect" or self.game and self.game.lost else "In game"
+
+    def forget_game(self) -> None:
+        self.game, self.over = None, False
+        self.was_behind, self.their_damage = False, None
+
+    def phase_changed(self, phase: str) -> None:
+        """What's shown of a game stays when it's over or the connection is lost, until a new one starts."""
+        before, self.phase = self.phase, phase
+        if phase == "ChampSelect":
+            self.timers.clear()
+            self.forget_game()
+        elif phase in IN_GAME and self.game and (
+                before not in IN_GAME and self.over or phase == "GameStart" != before):  # a new one, without champ select
+            self.forget_game()
+            self.last_draft = None
+        elif phase in OVER and self.game:
+            self.over = True
+            self.timers.clear()
+        if phase in IN_GAME:
+            self.game_watcher.start()
+        elif phase == "ChampSelect" or self.over or not self.game:
+            self.game_watcher.stop()
+        # else: the League client may be gone while the game goes on, so keep looking
+        if phase not in IN_GAME and phase != "ChampSelect" and not self.game:
+            self.last_draft = None
+
+    def game_seen(self, game: Game | None) -> bool:
+        if game is None or not (self.phase in IN_GAME or self.game):
+            return False
+        last = self.latest_game
+        if not last or [p.champion for p in last.allies + last.enemies] != [p.champion for p in game.allies + game.enemies] or (
+                game.clock < last.clock - 60):  # another game
+            self.timers.clear()
+            self.was_behind, self.their_damage = False, None
+        self.game = self.latest_game = game
+        if game.over:
+            self.over = True
+            self.timers.clear()
+        if self.builds and self.build_tips.get():
+            self.builds.look_up([p.riot_id for p in game.allies + game.enemies if p.riot_id and not p.me],
+                                SERVERS.get(self.region, self.region))
+        return True
+
+    def refresh(self) -> None:
+        """Start afresh: forget a game that's over or gone, ask League for everything again, and try the sites again."""
+        if self.game and self.phase in IN_GAME and self.stage() == "In game":
+            self.builds.asked.clear()  # it's running: nothing to forget
+        else:
+            self.forget_game()
+            self.last_draft = self.draft
+            self.game_watcher.stop()
+            if self.phase in IN_GAME:
+                self.game_watcher.start()
+            self.reload()
+        self.watcher.refresh()
+
     def situation(self) -> Situation | None:
         """Both teams in the running game. While it loads, the teams from champ select."""
-        if self.phase not in IN_GAME or not self.build_tips.get() or not self.data:
+        if self.phase == "ChampSelect" or not (self.phase in IN_GAME or self.game) or not self.build_tips.get() or not self.data:
             return None
         game, draft = self.game, self.last_draft
         lane = draft.my_lane if draft else None
@@ -473,20 +538,11 @@ class LiveState:
         if kind == "status":
             self.status = data
         elif kind == "phase":
-            if data not in IN_GAME:
-                self.timers.clear()
             if data == "ChampSelect" != self.phase:
                 self.importing, self.imported_for = Import(), None
-            self.phase = data or "None"
-            if self.phase == "Lobby":
+            self.phase_changed(data or "None")
+            if self.phase == "Lobby" and not self.game:
                 self.app.refresh_if_old()
-            if self.phase in IN_GAME:
-                self.game_watcher.start()
-            else:
-                self.game_watcher.stop()
-                self.game = None
-                if self.phase != "ChampSelect":
-                    self.last_draft = None
             if self.phase not in ("ChampSelect",):
                 self.chosen_lane = None if self.phase in ("Lobby", "None") else self.chosen_lane
         elif kind == "lobby":
@@ -498,12 +554,7 @@ class LiveState:
         elif kind == "import":
             self.importing = data
         elif kind == "game":
-            self.game = data if self.phase in IN_GAME else None
-            if not self.game:
-                self.was_behind, self.their_damage = False, None
-            if self.game and self.builds and self.build_tips.get():
-                self.builds.look_up([p.riot_id for p in self.game.allies + self.game.enemies if p.riot_id and not p.me],
-                                    SERVERS.get(self.region, self.region))
+            return self.game_seen(data)
         elif kind == "region":
             if not data or data == self.region:
                 return False
@@ -582,6 +633,8 @@ class LiveScreen:
         self.status_lbl.pack(side="left", padx=px(12))
         FlatButton(bar, "⚙  Options", lambda: OptionsWindow(app), bg=C["panel"], font=f["btn"], padx=px(12), pady=px(6)).pack(
             side="right", padx=px(10))
+        self.refresh_btn = FlatButton(bar, "↻  Refresh", self.refresh, bg=C["panel"], font=f["btn"], padx=px(12), pady=px(6))
+        self.refresh_btn.pack(side="right")
 
         self.timing_lbl, self.data_lbl = app.foot_left, app.foot_right
 
@@ -834,6 +887,10 @@ class LiveScreen:
 
     # ---- actions
 
+    def refresh(self) -> None:
+        self.s.refresh()
+        self.redraw()
+
     def leave(self) -> None:
         self.app.show_home()
 
@@ -963,7 +1020,7 @@ class LiveScreen:
                 self.build_view.paint_build(state, situation)
                 self.build_view.paint_why(state, situation)
             self.paint_spells(situation)
-            self.redraw_header(lane, source, "In game")
+            self.redraw_header(lane, source, s.stage())
             return
         self.sig.pop("build", None)
         self.sig.pop("spells", None)
@@ -1026,7 +1083,9 @@ class LiveScreen:
         head_key = (s.status, s.phase, s.lobby_lane, lane, source, pool, loaded & frozenset(pool), d and d.patch_label,
                     len(d.failed) if d else 0, d is None, self.app.rank_text(), stage, s.last_timing)
         if self._changed("header", head_key):
-            self.title_lbl.configure(text=stage)
+            gone = stage in ("Disconnected", "Game ended")
+            self.title_lbl.configure(text=stage, fg="#ff3b3b" if stage == "Disconnected" else C["gold"])
+            self.refresh_btn.set_colors(*((C["gold"], "#10151a", "#e0c48a") if gone else (C["panel"], C["text"], C["hover"])))
             self.timing_lbl.configure(text=s.last_timing if stage == "Champ select" else "")
             self.paint_header(lane, source, stage)
 
@@ -1040,7 +1099,11 @@ class LiveScreen:
 
     def paint_header(self, lane: Lane, source: str, stage: str) -> None:
         C, s = self.C, self.s
-        if s.status == "waiting":
+        if stage == "Disconnected":
+            text, color = "goes on once you're back in the game", C["muted"]
+        elif stage == "Game ended":
+            text, color = "stays until the next champ select", C["muted"]
+        elif s.status == "waiting":
             text, color = "○  waiting for the League client", C["muted"]
         elif s.status.startswith("connected"):
             text, color = "●  " + (PHASES.get(s.phase, s.phase) if stage == "Live" else "connected"), C["green"]

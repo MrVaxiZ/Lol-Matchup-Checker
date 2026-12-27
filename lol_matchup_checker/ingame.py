@@ -12,7 +12,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .data import Lane
 from .lcu import Credentials, Http
@@ -21,6 +21,7 @@ from .live import SPELL_NAMES, position_lane
 PATH = "/liveclientdata/allgamedata"
 EVERY_SECONDS = 2.0
 SUMMONERS_RIFT = 11
+LOST_AFTER = 3  # times without an answer in a row
 
 
 @dataclass
@@ -44,6 +45,8 @@ class Game:
     gold: int
     seconds: float  # the game's own clock, when it was read
     read_at: float = 0.0  # time.monotonic() at that moment
+    over: bool = False  # a nexus fell
+    lost: bool = False  # it doesn't answer any more: this is the last that was seen
 
     @property
     def clock(self) -> float:
@@ -100,14 +103,15 @@ def read_game(raw) -> Game | None:
                                                       _earned(p.get("scores")))))
         team = next(t for t, p in players if p.me)
         return Game([p for t, p in players if t == team], [p for t, p in players if t != team],
-                    int(active.get("currentGold") or 0), float(info.get("gameTime") or 0), time.monotonic())
+                    int(active.get("currentGold") or 0), float(info.get("gameTime") or 0), time.monotonic(),
+                    any(e.get("EventName") == "GameEnd" for e in (raw.get("events") or {}).get("Events") or ()))
     except (KeyError, TypeError, ValueError, StopIteration, AttributeError):
         return None
 
 
 class GameWatcher:
     """While a game runs, calls on_game(Game) from its own thread every time something was bought or
-    your gold changed noticeably, and on_game(None) when the game is over."""
+    your gold changed noticeably, with `lost` when it stops answering, and on_game(None) after stop()."""
 
     def __init__(self, on_game: Callable[[Game | None], None], port: int | None = None, protocol: str = "https"):
         self.on_game = on_game
@@ -127,6 +131,7 @@ class GameWatcher:
 
     def _run(self, stop: threading.Event) -> None:
         http_, last, started = Http(self.creds, timeout=3.0), None, 0.0
+        shown, misses = None, 0
         try:
             while not stop.is_set():
                 try:
@@ -136,11 +141,17 @@ class GameWatcher:
                 if game and not stop.is_set():
                     # gold comes in all the time: only every 50 matters
                     lane = [(p.level, p.earned // 100) for p in (game.me, game.opponent) if p]
-                    seen = ([(p.champion, p.lane, p.items, p.spells) for p in game.allies + game.enemies], lane, game.gold // 50, game.seconds < 90)
+                    seen = ([(p.champion, p.lane, p.items, p.spells) for p in game.allies + game.enemies], lane, game.gold // 50, game.seconds < 90, game.over)
+                    misses = 0
                     begin = game.read_at - game.seconds  # moves if the game was paused
                     if seen != last or abs(begin - started) > 1:
-                        last, started = seen, begin
+                        last, started, shown = seen, begin, game
                         self.on_game(game)
+                elif shown and not shown.lost:
+                    misses += 1
+                    if misses >= LOST_AFTER and not stop.is_set():
+                        shown, last = replace(shown, lost=True), ()  # whatever comes next is news again
+                        self.on_game(shown)
                 stop.wait(EVERY_SECONDS)
         finally:
             http_.close()

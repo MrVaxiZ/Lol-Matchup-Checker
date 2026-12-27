@@ -95,6 +95,9 @@ your lane opponent locks in. You don't need to type anything.
     **Notice!** says so ("Shaco goes AP"). There's no average for that, so it then says "mostly AP" instead of numbers.
   - The border around each icon shows what they deal most: orange for AD, blue for AP, purple for both.
 - **Summoner spells** are next to everyone's portrait. In champ select only your team's: League hides the enemies' until the game.
+- **After the game** everything stays on the screen until your next champ select. If the game stops answering without having ended,
+  because the connection was lost or it crashed, the title says **Disconnected** in red; once you're back in, it goes on by itself.
+  **↻ Refresh** clears it and asks League and the websites for everything again.
 - **Summoner spell timer:** off until you switch it on under **⚙ Options**. Saw someone use a summoner spell? Click it in the app: it
   counts down and shows when it's back on the game's clock. It takes the spell's normal cooldown minus 5 seconds, the time you
   need to get to the app. Clicked by mistake? Click again. The app can't see by itself when a spell is used.

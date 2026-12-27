@@ -102,7 +102,7 @@ class BuildView(CardView):
         s, everyone = self.s, [situation.me, *situation.allies, *situation.enemies]
         spells = [(self._whose(f, situation), x.rstrip("+")) for f in everyone for x in f.spells]
         return (tuple((f.champ["name"], f.known_as, f.lane, f.spells) for f in everyone), self.screen.spells_loaded([x for _w, x in spells]),
-                s.spell_timers.get(), bool(s.game and s.builds.cooldowns), self.screen.tight, tuple(s.spell_left(*x) for x in spells))
+                s.spell_timers.get(), bool(s.game and not s.over and s.builds.cooldowns), self.screen.tight, tuple(s.spell_left(*x) for x in spells))
 
     @paints("teams")
     def paint_teams(self, situation: Situation) -> None:
@@ -111,7 +111,7 @@ class BuildView(CardView):
         for card, title, color, fighters in ((ours, "Your team", "teal", [situation.me, *situation.allies]),
                                              (theirs, "Enemy team", "red", situation.enemies)):
             head = screen._team_head(card, title, color)
-            if fighters is situation.enemies and self.s.spell_timers.get() and self.s.game and not self.s.timers:
+            if fighters is situation.enemies and self.s.spell_timers.get() and self.s.game and not self.s.over and not self.s.timers:
                 self._label(head, "click a spell when it's used", "small", "muted").pack(side="right")
             strip = screen._team_strip(card)
             lanes = list(Lane)

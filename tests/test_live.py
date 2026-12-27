@@ -309,3 +309,25 @@ def test_team_gaps():
     assert [player.damage(champ(n, t, a, m)) for n, t, a, m in (
         ("Teemo", "Marksman Assassin", 5, 7), ("Ezreal", "Marksman Mage", 7, 6), ("Gwen", "Fighter", 7, 5))] == [
         "magic", "physical", "magic"]
+
+
+def test_refresh_asks_for_everything_again(tmp_path):
+    client, got = FakeLeagueClient().start(), []
+    client.set("phase", "Lobby")
+    watcher = lcu.Watcher(lambda kind, data, at: got.append((kind, data)), finder=lcu.Finder(str(client.write_lockfile(tmp_path))))
+    watcher.refresh()  # not connected yet: nothing to ask
+    watcher.start()
+    try:
+        end = time.time() + 5
+        while not client.subscribed("session") and time.time() < end:
+            time.sleep(0.01)
+        time.sleep(0.2)
+        got.clear()
+        watcher.refresh()
+        wanted = [("phase", "Lobby"), ("lobby", None), ("session", None)]
+        while not all(x in got for x in wanted) and time.time() < end:
+            time.sleep(0.01)
+        assert all(x in got for x in wanted)
+    finally:
+        watcher.stop()
+        client.stop()
