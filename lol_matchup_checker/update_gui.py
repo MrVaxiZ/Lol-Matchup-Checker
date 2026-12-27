@@ -54,6 +54,11 @@ class Updates:
             self.app.paint_update_link()
             if self.app.settings.data.get("skip_version") != value.version:
                 self.offer()
+        elif what == "newer":  # than the one in the pop-up
+            self.release = value
+            self.app.paint_update_link()
+            if self.state == "downloading":
+                self._show_progress()
         elif what == "progress" and self.state == "downloading":
             done, total = value
             self.status.configure(text=f"Downloading…  {done / 1e6:.0f} of {total / 1e6:.0f} MB" if total else "Downloading…")
@@ -104,8 +109,15 @@ class Updates:
         put, release = self.app.events.put, self.release
 
         def work() -> None:
+            newest = release
+            try:  # the pop-up may have been open, or put off, since before the latest release
+                newest = updater.find_update(release.version) or release
+            except Exception:  # noqa: BLE001 - then the one we know about
+                pass
+            if newest is not release and not cancel.is_set():
+                put(("update", "newer", newest))
             try:
-                new = updater.download(release, self.exe, lambda *p: put(("update", "progress", p)), cancel.is_set)
+                new = updater.download(newest, self.exe, lambda *p: put(("update", "progress", p)), cancel.is_set)
                 put(("update", "downloaded", new))
             except updater.Cancelled:
                 pass

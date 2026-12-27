@@ -202,3 +202,21 @@ def test_cancelled_at_the_last_moment(updates, exe):
     new.write_bytes(b"MZ")
     u.handle("downloaded", new)  # state is "idle": Cancel was pressed
     assert u.log == [] and not new.exists()
+
+
+@pytest.mark.parametrize("now,gets", [(github("2.1.9"), "2.1.9"), (github("2.1.6"), "2.1.6"), (OSError("offline"), "2.1.6")])
+def test_update_now_takes_the_newest_one(updates, web, exe, monkeypatch, now, gets):
+    """The pop-up says 2.1.6, but by the time you click there may be a newer one: straight to that, not one by one."""
+    u = updates()
+    u.exe, events, titles = exe, [], []
+    u.app.events = types.SimpleNamespace(put=events.append)
+    u.status, u.bar = types.SimpleNamespace(configure=lambda **kw: None), types.SimpleNamespace(place=lambda **kw: None)
+    monkeypatch.setattr(update_gui.Updates, "_show_progress", lambda self: titles.append(self.release.version))
+    monkeypatch.setattr(update_gui.threading, "Thread", lambda target, daemon: types.SimpleNamespace(start=target))
+    u.handle("found", RELEASE)
+    asked = web(now, NEW_EXE)
+    u.update()
+    for _update, what, value in events:
+        u.handle(what, value)
+    assert u.state == "ready" and u.release.version == titles[-1] == gets
+    assert asked[-1].endswith(f"/v{gets}/{updater.ASSET}") and u.new.read_bytes() == NEW_EXE
