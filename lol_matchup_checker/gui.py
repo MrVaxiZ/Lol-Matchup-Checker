@@ -33,7 +33,7 @@ from .data import CHAMP_ALIASES, app_data_dir, champion_slug, normalize_patch
 from . import single
 from .models import NA
 from .ugg_data import EMERALD_PLUS, RANK_LABELS, RANK_URLS, RANKS
-from .window import WindowMemory
+from .window import WindowMemory, monitors, on_screen, spot_below
 
 # Not imported here on purpose: urllib, curl_cffi, Pillow, the Excel library, the tray. They're only
 # loaded when needed, so the window shows up sooner (tests/test_startup.py keeps it that way).
@@ -439,17 +439,17 @@ class Popup:
         self.hide()
         px, self.key = self.px, key
         self.top = top = tk.Toplevel(by)  # goes away with it
+        top.withdraw()  # until it's in its place
         top.wm_overrideredirect(True)
         top.attributes("-topmost", True)
         box = tk.Frame(top, bg=C["card"], highlightthickness=px(1), highlightbackground=C["gold_dim"])
         box.pack()
         fill(box)
         top.update_idletasks()
-        left = min(by.winfo_rootx() + (px(10) if x is None else x), by.winfo_screenwidth() - top.winfo_reqwidth() - px(8))
-        y = by.winfo_rooty() + by.winfo_height() + px(6)
-        if y + top.winfo_reqheight() > by.winfo_screenheight():
-            y = by.winfo_rooty() - top.winfo_reqheight() - px(6)
-        top.geometry(f"+{max(0, left)}+{max(0, y)}")
+        near = on_screen(by)
+        x, y = spot_below(near, (top.winfo_reqwidth(), top.winfo_reqheight()), monitors(by), px(6), near[0] + (px(10) if x is None else x))
+        top.geometry(f"+{x}+{y}")
+        top.deiconify()
 
     def open(self) -> bool:
         return bool(self.top and self.top.winfo_exists())

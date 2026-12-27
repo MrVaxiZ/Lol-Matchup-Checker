@@ -7,6 +7,7 @@ from collections.abc import Callable
 
 from . import __version__
 from .gui import C, FlatButton
+from .window import fit, monitors, on_screen
 
 
 class Switch(tk.Canvas):
@@ -85,7 +86,8 @@ class OptionsWindow:
         top.update_idletasks()
         x = root.winfo_rootx() + (root.winfo_width() - top.winfo_reqwidth()) // 2
         y = root.winfo_rooty() + (root.winfo_height() - top.winfo_reqheight()) // 3
-        top.geometry(f"+{max(0, x)}+{max(0, y)}")
+        x, y = fit(x, y, (top.winfo_reqwidth(), top.winfo_reqheight()), on_screen(root), monitors(root))
+        top.geometry(f"+{x}+{y}")
         top.deiconify()
         top.focus_set()
 

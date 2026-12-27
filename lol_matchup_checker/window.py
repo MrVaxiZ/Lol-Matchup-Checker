@@ -55,6 +55,27 @@ def place(saved: dict, monitors: list[Rect]) -> tuple[int, int, int, int] | None
     return min(max(x, left), right - w), min(max(y, top), bottom - h), w, h
 
 
+def fit(x: int, y: int, size: tuple[int, int], near: Rect, screens: list[Rect], edge: int = 8) -> tuple[int, int]:
+    """Where a small window that should be at (x, y) goes, so all of it is on the monitor `near` is on. (Monitors to the
+    left of the main one, or above it, have negative coordinates.)"""
+    middle = ((near[0] + near[2]) // 2, (near[1] + near[3]) // 2)
+    point = (*middle, middle[0] + 1, middle[1] + 1)
+    left, top, right, bottom = max(screens, key=lambda m: (_overlap(point, m), _overlap(near, m)))
+    return max(left + edge, min(x, right - size[0] - edge)), max(top + edge, min(y, bottom - size[1] - edge))
+
+
+def spot_below(near: Rect, size: tuple[int, int], screens: list[Rect], gap: int, x: int | None = None) -> tuple[int, int]:
+    """Right below something, or right above it if there's no room below."""
+    x = near[0] if x is None else x
+    below = fit(x, near[3] + gap, size, near, screens)
+    return below if below[1] >= near[3] + gap else fit(x, near[1] - gap - size[1], size, near, screens)
+
+
+def on_screen(widget: tk.Misc) -> Rect:
+    x, y = widget.winfo_rootx(), widget.winfo_rooty()
+    return x, y, x + widget.winfo_width(), y + widget.winfo_height()
+
+
 def monitors(root: tk.Misc) -> list[Rect]:
     """Every connected monitor, without the taskbar. Elsewhere than on Windows: the whole desktop."""
     if sys.platform == "win32":

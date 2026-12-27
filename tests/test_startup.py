@@ -140,3 +140,15 @@ def test_settings_keep_window_and_start_screen(tmp_path):
     s.save(remember=False)
     again = gui.Settings(tmp_path / "settings.json").data
     assert again["window"] == saved(1, 2) and again["start_screen"] == "live"
+
+
+def test_small_windows_open_on_the_apps_monitor():
+    size, both = (300, 200), [MAIN, LEFT]  # the app is on the left monitor, League on the main one
+    assert window.spot_below((-900, 400, -850, 420), size, both, 6) == (-900, 426)  # right below what you point at
+    assert window.spot_below((-900, 400, -850, 420), size, both, 6, x=-890) == (-890, 426)
+    assert window.spot_below((-900, 1000, -850, 1020), size, both, 6) == (-900, 794)  # no room below: right above
+    assert window.spot_below((-100, 400, -50, 420), size, both, 6) == (-308, 426)  # not across onto the main one
+    assert window.spot_below((700, 400, 750, 420), size, both, 6) == (700, 426)
+    above = [(0, -1080, 1920, 0), (0, 0, 2560, 1400)]
+    assert window.spot_below((700, -500, 750, -480), size, above, 6) == (700, -474)
+    assert window.fit(-1500, 300, (700, 500), (-1900, 0, -720, 800), both) == (-1500, 300)

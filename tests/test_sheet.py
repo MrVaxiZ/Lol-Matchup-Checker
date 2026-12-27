@@ -626,3 +626,23 @@ def test_the_game_stays_on_the_screen_when_its_over_or_gone(app, monkeypatch):
     assert not s.game and not s.over
     s.phase = "None"
     s.forget_game()
+
+
+def test_a_box_pops_up_next_to_it_on_the_left_monitor(app, monkeypatch):
+    monkeypatch.setattr(gui, "monitors", lambda _w: [(0, 0, 2560, 1400), (-1920, 0, 0, 1040)])
+    ready_in_game(app)
+    view, root = app.live_screen.build_view, app.root
+    root.geometry("1180x800+-1500+0")
+    root.update()
+    try:
+        number = next(w for w in everything(app.live_screen.right.widget) if isinstance(w, tk.Label) and w.cget("text").endswith(" AD"))
+        assert number.winfo_rootx() < 0
+        number.event_generate("<Enter>")
+        root.update()
+        box = view.tip.top
+        assert 0 <= box.winfo_rootx() - number.winfo_rootx() <= 20
+        assert 0 <= box.winfo_rooty() - (number.winfo_rooty() + number.winfo_height()) <= 10
+        number.event_generate("<Leave>")
+    finally:
+        root.geometry("1180x800+0+0")
+        root.update()
