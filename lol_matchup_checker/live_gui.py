@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import queue
+import sys
 import threading
 import time
 import tkinter as tk
@@ -38,6 +39,7 @@ PHASES = {"Lobby": "in the lobby", "Matchmaking": "in queue", "ReadyCheck": "mat
 
 IN_GAME = ("GameStart", "InProgress", "Reconnect")
 OVER = ("WaitingForStats", "PreEndOfGame", "EndOfGame")
+FIRST_TRY_MS = 3000  # after something failed to load. Then twice as long every time, up to 30 s
 REACTION_SECONDS = 5  # from seeing a summoner spell used to clicking it in the app
 
 HELP = {
@@ -263,9 +265,22 @@ class LiveState:
         if self.build_tips.get() or self.rune_tips.get():
             for name in self.pool(lane):  # who plays them, for the "build like" menu, and the player you chose
                 cid = self.data.ids_by_name.get(name, 0)
-                self.builds.prefetch_players(cid)
-                self.builds.prefetch_person(cid, self.like_for(cid))
+                self.builds.prefetch_players(cid, "later")
+                self.builds.prefetch_person(cid, self.like_for(cid), "later")
             self.builds.prefetch_people()
+
+    def trouble(self) -> bool:
+        """Did something fail to load that's worth another try?"""
+        return bool(self.data and (self.data.trouble() or self.builds.trouble()))
+
+    def retry(self) -> None:
+        """Ask again for what's needed now and failed."""
+        self.prefetch()
+        s = self.situation()
+        if s:
+            self.prefetch_builds(s.me.champ["key"])
+            for f in s.enemies:
+                self.builds.prefetch_damage(f.champ["key"])
 
     def your_games(self, name: str) -> str:
         wins, losses = self.record.get(self.data.ids_by_name.get(name, -1), (0, 0)) if self.data else (0, 0)
@@ -439,8 +454,11 @@ class LiveState:
 
     def refresh(self) -> None:
         """Start afresh: forget a game that's over or gone, ask League for everything again, and try the sites again."""
-        if self.game and self.phase in IN_GAME and self.stage() == "In game":
-            self.builds.asked.clear()  # it's running: nothing to forget
+        if self.game and self.phase in IN_GAME and self.stage() == "In game":  # it's running: nothing to forget
+            if self.data and self.data.unfinished():
+                self.reload()  # whatever something hangs on, it's gone then
+            elif self.builds:
+                self.builds.try_again()
         else:
             self.forget_game()
             self.last_draft = self.draft
@@ -600,12 +618,16 @@ class LiveState:
         try:
             while True:
                 kind, data, t = self.q.get_nowait()
-                if kind == "data":
+                try:
+                    if kind == "data":
+                        changed = True
+                    elif self.handle(kind, data, t):
+                        changed = True
+                        if kind == "session":
+                            at = t
+                except Exception:  # noqa: BLE001 - one thing went wrong: write it down, and go on with the rest
+                    self.app.root.report_callback_exception(*sys.exc_info())
                     changed = True
-                elif self.handle(kind, data, t):
-                    changed = True
-                    if kind == "session":
-                        at = t
         except queue.Empty:
             if changed:
                 self.import_by_itself()
@@ -626,6 +648,8 @@ class LiveScreen:
         self.f, self.px, self.C = app.f, app.px, C
         self.sig: dict[str, object] = {}
         self.next_second: str | None = None  # the running timers' next look
+        self.next_try: str | None = None  # something failed to load: when to try again
+        self.try_after = FIRST_TRY_MS
         self.build_view, self.rune_view = BuildView(self), RuneView(self)
         self.tip = Popup(self.px)
         self.build()
@@ -905,6 +929,7 @@ class LiveScreen:
     def refresh(self) -> None:
         self.app.updates.check()
         self.s.refresh()
+        self.sig.clear()  # draw everything, also what seems to be up to date
         self.redraw()
 
     def leave(self) -> None:
@@ -1027,6 +1052,25 @@ class LiveScreen:
         return True
 
     def redraw(self, at: float | None = None, from_client: bool = True) -> None:
+        """Bring everything on the screen up to date. Only what changed is drawn."""
+        try:
+            self._draw(at, from_client)
+        except Exception:
+            self.sig.clear()  # nobody knows how far it got: draw everything the next time
+            raise
+        if not self.s.trouble():
+            self.try_after = FIRST_TRY_MS
+        elif not self.next_try:
+            self.next_try = self.app.root.after(self.try_after, self._try_again)
+            self.try_after = min(30_000, 2 * self.try_after)
+
+    def _try_again(self) -> None:
+        self.next_try = None
+        if self.app.live_screen is self:
+            self.s.retry()
+            self.redraw()
+
+    def _draw(self, at: float | None, from_client: bool) -> None:
         s = self.s
         s.ensure_data()
         lane, source = s.lane()

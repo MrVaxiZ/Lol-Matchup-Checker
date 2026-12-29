@@ -29,7 +29,7 @@ from urllib.parse import quote
 from .data import Lane
 from .deeplol import MATCHES_AT_ONCE, PAGES, SERVERS, WANTED_GAMES, Account, DeepLol, People, Person, account
 from .ingame import GamePlayer
-from .live import LiveData, reliable_wr
+from .live import LiveData, failed, not_there, reliable_wr
 from .pages import clean, read_tokens
 from .player import damage, is_support, is_tank
 from .runes import MID, Advice, MidPage, Runes, Setup, advise, read_mid, read_profiles, read_streamers, tidy
@@ -37,7 +37,8 @@ from .ugg_data import BASE, DDRAGON, EMERALD_PLUS, RANK_LABELS, ROLE_KEYS, WORLD
 
 PROBUILDS = "https://probuilds.net/champions/details/"
 LOLALYTICS = "https://lolalytics.com/lol/{}/build/"
-RETRY_SECONDS = 120
+RETRY_SECONDS = (3, 10, 30, 120)  # after something failed once, twice, ...
+NOT_THERE = 1000  # misses, if there's no such page
 PRO_FRESH_HOURS, OVERVIEW_FRESH_HOURS, MID_FRESH_HOURS = 12, 24, 24
 DAMAGE_FRESH_HOURS = 14 * 24  # hardly changes from patch to patch
 PERSON_FRESH_HOURS, STREAMERS_FRESH_HOURS, NEW_PEOPLE_HOURS = 2, 7 * 24, 20
@@ -1122,17 +1123,35 @@ class BuildData:
         self.cooldowns: dict[str, int] = {}  # summoner spell -> seconds, without anything that shortens it
         self.failed: dict[str, str] = {}
         self.asked: dict[str, float] = {}
+        self.misses: Counter = Counter()  # how many times in a row something failed
         self.finished: set[str] = set()  # tried at least once: trying again doesn't take away what's on the screen
 
-    def _start(self, key: str, job: Callable[[], object]) -> None:
-        """Do it in the background, once. If it fails, it's tried again when asked for, at most every two minutes."""
-        if self.live.clock() - self.asked.get(key, 0) >= RETRY_SECONDS:
-            self.asked[key] = self.live.clock()
+    def _start(self, key: str, job: Callable[[], object], group: str = "now") -> None:
+        """Do it in the background, once. If it fails, it's tried again when asked for: soon at first, then less often."""
+        now, running = self.live.clock(), self.live._jobs.get(key)
+        if running and not failed(running):  # done, or on its way
+            if group == "now" and running.group == "later" and not running.done():
+                self.live._once(key, job)  # needed right now after all
+            return
+        if now - self.asked.get(key, 0) >= RETRY_SECONDS[min(self.misses[key], len(RETRY_SECONDS)) - 1]:
+            self.asked[key] = now
 
-            def done(_f) -> None:
+            def done(f) -> None:
+                if self.live.closed:
+                    return
+                self.misses[key] = NOT_THERE if not_there(f) else self.misses[key] % NOT_THERE + 1 if failed(f) else 0
                 self.finished.add(key)
                 self.live.on_update()
-            self.live._once(key, job).add_done_callback(done)
+            self.live._once(key, job, group).add_done_callback(done)
+
+    def trouble(self) -> bool:
+        """Did something fail that's worth another try soon?"""
+        return any(0 < n < NOT_THERE for n in list(self.misses.values()))
+
+    def try_again(self) -> None:
+        """Without waiting any longer."""
+        self.asked.clear()
+        self.misses.clear()
 
     def prefetch(self, cid: int, like: tuple[str, str] = ("", "")) -> None:
         """Start loading everything about a champion (returns at once). like: the player's (key, name), see players()."""
@@ -1154,26 +1173,26 @@ class BuildData:
         if not self.cooldowns:
             self._start("cooldowns", self._load_cooldowns)
 
-    def prefetch_person(self, cid: int, like: tuple[str, str]) -> None:
+    def prefetch_person(self, cid: int, like: tuple[str, str], group: str = "now") -> None:
         if like[0] and cid in self.champions:
-            self._start(f"person:{cid}:{like[0]}", lambda: self._load_person(cid, *like))
+            self._start(f"person:{cid}:{like[0]}", lambda: self._load_person(cid, *like), group)
 
-    def prefetch_players(self, cid: int) -> None:
+    def prefetch_players(self, cid: int, group: str = "now") -> None:
         """Who plays this champion a lot, for the "build like" menu."""
         if cid in self.champions:
-            self._start(f"mid:{cid}", lambda: self._load_mid(cid))
+            self._start(f"mid:{cid}", lambda: self._load_mid(cid), group)
 
     def prefetch_people(self) -> None:
         """Everyone you could build like, and a few new faces every day."""
-        self._start("streamers", self._load_streamers)
-        self._start("people", self._load_people)
+        self._start("streamers", self._load_streamers, "later")
+        self._start("people", self._load_people, "later")
 
     def look_up(self, riot_ids: list[str], platform: str) -> None:
         """Is one of these players a pro or streamer? The answers go to `tags`."""
         for riot_id in riot_ids:
             acc = account(riot_id, platform)
             if acc:
-                self._start(f"tag:{acc.key}", lambda a=acc: self._load_tag(a))
+                self._start(f"tag:{acc.key}", lambda a=acc: self._load_tag(a), "later")
 
     def _tried(self, cid: int, key: str) -> bool:
         keys = [f"pro:{cid}", f"overview:{cid}"] + ([f"person:{cid}:{key}"] if key else [])
@@ -1291,7 +1310,7 @@ class BuildData:
         return items
 
     def _get_items(self) -> Items:
-        return self.items or self.live._once("items", self._load_items).result()
+        return self.items or self.live._once("items", self._load_items, "shared").result()
 
     def _load_runes(self) -> Runes:
         self._get_items()  # finds out the version
@@ -1307,7 +1326,7 @@ class BuildData:
         return runes
 
     def _get_runes(self) -> Runes:
-        return self.runes or self.live._once("runes", self._load_runes).result()
+        return self.runes or self.live._once("runes", self._load_runes, "shared").result()
 
     def _forget(self, pattern: str) -> None:
         for old in self.live.dir.glob(pattern):
@@ -1597,7 +1616,7 @@ class BuildData:
                 path.write_bytes(data)
             send(name, path.read_bytes())
             self.live.on_update()
-        self.live._once(f"icon:{name}", job)
+        self.live._once(f"icon:{name}", job, "later")
 
 
 _SERVER_NAMES = {platform: name for name, platform in SERVERS.items()}

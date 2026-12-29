@@ -74,7 +74,7 @@ class RuneView(CardView):
         head = self.screen._card_head(box, "Runes to take", note, name, help_key="runes", border="gold")
         self.like_button(head, state.champ)
         if not isinstance(advice, Advice):
-            text = f"Loading runes for {name}…" if advice == "loading" else f"Couldn't load any runes for {name}."
+            text = f"Loading runes for {name}…" if advice == "loading" else f"Couldn't load any runes for {name} yet. Trying again…"
             self._label(box, text, fg="muted" if advice == "loading" else "yellow").pack(anchor="w", padx=px(14), pady=px(8))
             return
         if not self.s.rune_asked:

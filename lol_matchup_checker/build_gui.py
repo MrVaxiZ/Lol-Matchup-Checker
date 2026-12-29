@@ -160,7 +160,7 @@ class BuildView(CardView):
                                           border="gold")
             self.like_button(head, situation.me.champ)
             text = (f"Loading builds for {name}…" if state == "loading" else
-                    f"Couldn't load any builds for {name}. The app tries again by itself in two minutes.")
+                    f"Couldn't load any builds for {name} yet. Trying again…")
             self._label(box, text, fg="muted" if state == "loading" else "yellow").pack(anchor="w", padx=px(14), pady=px(8))
             return
         self.like_button(head, situation.me.champ)

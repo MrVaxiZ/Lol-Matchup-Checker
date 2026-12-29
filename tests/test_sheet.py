@@ -16,7 +16,7 @@ from fake_league_client import session  # noqa: E402
 from fake_ugg import make_fetch  # noqa: E402
 from lol_matchup_checker import gui, ingame, lcu, live_gui, update_gui  # noqa: E402
 from lol_matchup_checker.builds import BuildData, icon_name  # noqa: E402
-from lol_matchup_checker.live import LiveData, parse_session  # noqa: E402
+from lol_matchup_checker.live import Job, LiveData, parse_session  # noqa: E402
 from lol_matchup_checker.sheet import Button, Frame, Label, Sheet  # noqa: E402
 
 
@@ -327,12 +327,11 @@ def test_their_damage_is_remembered_during_a_game(app):
 
 
 def test_trying_a_site_again_keeps_the_build(app):
-    """A site that's down is asked again every two minutes. Until it answers, the build stays where it is."""
+    """A site that's down is asked again after a while. Until it answers, the build stays where it is."""
     ready_in_game(app)
     builds = app.live.builds
     before = everything(app.live_screen.left.widget)
-    from concurrent.futures import Future
-    builds.live._jobs["pro:122"] = Future()  # being tried again right now
+    builds.live._jobs["pro:122"] = Job(lambda: None)  # being tried again right now
     in_game(app, 310)
     app.live_screen.redraw()
     app.root.update()

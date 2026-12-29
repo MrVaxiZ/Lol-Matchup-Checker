@@ -388,6 +388,8 @@ class Watcher:
                 self._session(creds)
             except (OSError, ValueError, http.client.HTTPException):
                 pass
+            except Exception:  # noqa: BLE001 - never stop following the client: connect again
+                threading.excepthook(threading.ExceptHookArgs((*sys.exc_info(), threading.current_thread())))
             if self.connected:
                 self.connected = False
                 self._emit("session", None)

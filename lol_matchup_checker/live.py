@@ -239,6 +239,33 @@ class Answer:
 
 # ------------------------------------------------------------------ data
 
+class Job(Future):
+    """Something to load. Can be handed to more than one group of threads: the first one to get to it does it."""
+
+    def __init__(self, fn: Callable[[], object]):
+        super().__init__()
+        self.fn, self.group, self._taken = fn, "", threading.Lock()
+
+    def run(self) -> None:
+        if not self._taken.acquire(blocking=False) or not self.set_running_or_notify_cancel():
+            return
+        try:
+            result = self.fn()
+        except BaseException as exc:  # noqa: BLE001 - whoever asked for it gets it
+            self.set_exception(exc)
+        else:
+            self.set_result(result)
+
+
+def failed(job: Future) -> bool:
+    return job.done() and (job.cancelled() or job.exception() is not None)
+
+
+def not_there(job: Future) -> bool:
+    """It failed because there's no such file or page. No use trying again soon."""
+    return job.done() and not job.cancelled() and isinstance(job.exception(), NotFound)
+
+
 class LiveData:
     """u.gg data for live use: kept in memory, saved on disk, loaded ahead of time."""
 
@@ -262,8 +289,13 @@ class LiveData:
         self.failed: dict[str, str] = {}
         self._chances: tuple | None = None
         self._lock = threading.Lock()
-        self._jobs: dict[str, Future] = {}
-        self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="ugg")
+        self._jobs: dict[str, Job] = {}
+        # Many jobs wait for one of the few files everything needs (the patch, items, runes). Those have threads of
+        # their own, else all threads could end up waiting for a file that no thread is left to load.
+        self._pools = {"shared": ThreadPoolExecutor(max_workers=4, thread_name_prefix="shared"),
+                       "now": ThreadPoolExecutor(max_workers=8, thread_name_prefix="now"),
+                       "later": ThreadPoolExecutor(max_workers=4, thread_name_prefix="later")}
+        self.closed = False
 
     def set_names(self, names_by_id: dict[int, str]) -> bool:
         """Use a newer champion list. Files read with the old names are read again from disk."""
@@ -302,13 +334,35 @@ class LiveData:
 
     # ---- one job per key, shared by everyone who asks
 
-    def _once(self, key: str, fn: Callable[[], object]) -> Future:
+    def _once(self, key: str, fn: Callable[[], object], group: str = "now") -> Job:
+        """group: "now", "later" (nice to have: never in the way of what's needed now) or "shared" (what other jobs
+        wait for: must not wait for anything but shared jobs itself)."""
         with self._lock:
             job = self._jobs.get(key)
-            if job is None or (job.done() and job.exception() is not None):
-                job = self._pool.submit(fn)
-                self._jobs[key] = job
+            if job is None or failed(job):
+                job = self._jobs[key] = Job(fn)
+            if not job.group or job.group == "later" and group == "now" and not job.running() and not job.done():
+                job.group = group
+                self._submit(job.run, group)
             return job
+
+    def _submit(self, fn: Callable[[], object], group: str = "later") -> None:
+        try:
+            self._pools[group].submit(fn)
+        except RuntimeError:  # closed a moment ago: nobody needs it any more
+            if isinstance(job := getattr(fn, "__self__", None), Job):
+                job.cancel()
+
+    def trouble(self) -> bool:
+        """Did something for the matchups fail that may work the next time?"""
+        with self._lock:
+            jobs = [j for k, j in self._jobs.items() if k in ("patch", "ranking") or k.startswith("file:")]
+        return any(failed(j) and not not_there(j) for j in jobs)
+
+    def unfinished(self) -> bool:
+        """Is anything still loading, or did anything fail?"""
+        with self._lock:
+            return any(not j.done() or failed(j) for j in self._jobs.values())
 
     # ---- patch
 
@@ -365,7 +419,7 @@ class LiveData:
                     pass
 
     def patch_ready(self) -> Future:
-        return self._once("patch", self._resolve_patch)
+        return self._once("patch", self._resolve_patch, "shared")
 
     @property
     def patch_label(self) -> str:
@@ -380,7 +434,7 @@ class LiveData:
         if cached and cached[1] < MAX_STALE_HOURS * 3600:
             self.ranking = self._decode_ranking(cached[0])
             if cached[1] > FRESH_HOURS * 3600:
-                self._pool.submit(self._download_ranking, patch, name)
+                self._submit(lambda: self._download_ranking(patch, name))
             return self.ranking
         return self._download_ranking(patch, name)
 
@@ -425,7 +479,7 @@ class LiveData:
             f = MatchupFile(name, cached[0], self.names_by_id, self.rank)
             self.files[name] = f
             if cached[1] > FRESH_HOURS * 3600:
-                self._pool.submit(self._download_file, name, patch, key)
+                self._submit(lambda: self._download_file(name, patch, key))
             return f
         return self._download_file(name, patch, key)
 
@@ -452,10 +506,16 @@ class LiveData:
         self.tier_list()
         for n in names:
             if n in self.ids_by_name:
-                self.file(n).add_done_callback(lambda f: f.exception() is None and self.on_update())
+                self.file(n).add_done_callback(lambda f: failed(f) or self.on_update())
 
     def close(self) -> None:
-        self._pool.shutdown(wait=False, cancel_futures=True)
+        self.closed = True
+        for pool in self._pools.values():
+            pool.shutdown(wait=False, cancel_futures=True)
+        with self._lock:
+            jobs = list(self._jobs.values())
+        for job in jobs:
+            job.cancel()  # wakes up whoever waits for it
 
     # ---- answers (memory only: never waits for the network)
 

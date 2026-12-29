@@ -158,7 +158,7 @@ class GameWatcher:
             while not stop.is_set():
                 try:
                     game = read_game(http_.get(PATH))
-                except (OSError, ValueError, http.client.HTTPException):  # still loading, or just ended
+                except (OSError, ValueError, http.client.HTTPException, KeyError, TypeError, AttributeError):  # still loading, or just ended
                     game = None
                 if game and not stop.is_set():
                     # gold comes in all the time: only every 50 matters

@@ -489,7 +489,22 @@ class FlatButton(tk.Label):
 
 
 NEWS = "<<News>>"
+MAX_ERRORS_SIZE = 200_000  # of errors.txt, then it starts again
 REFRESH_HOURS = 6
+
+
+def note_error(kind, error, trace) -> None:
+    """Something went wrong in the window: write it down (errors.txt, next to the app's saved data) and go on."""
+    from . import __version__
+    text = "".join(traceback.format_exception(kind, error, trace))
+    print(text, file=sys.stderr)
+    try:
+        path = app_data_dir() / "errors.txt"
+        size = path.stat().st_size if path.exists() else 0
+        with path.open("w" if size > MAX_ERRORS_SIZE else "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  v{__version__}\n{text}\n")
+    except OSError:
+        pass
 
 
 class WakingQueue(queue.Queue):
@@ -665,6 +680,8 @@ class Job:
 class App:
     def __init__(self, root: tk.Tk, hidden: bool = False):
         self.root = root
+        root.report_callback_exception = note_error
+        threading.excepthook = lambda e: note_error(e.exc_type, e.exc_value, e.exc_traceback)
         self.hidden = hidden  # in the tray, no window on the screen
         self.events: queue.Queue = WakingQueue(root)
         self.icons = IconStore()
@@ -821,8 +838,11 @@ class App:
 
     def _poll(self) -> None:
         """Safety net: other threads normally wake the window themselves (WakingQueue)."""
-        self._look()
-        self.root.after(500 if self.events.can_wake else 40, self._poll)
+        try:
+            self._look()
+        finally:  # whatever happens, look again
+            with contextlib.suppress(tk.TclError):  # the window is gone: you closed the app
+                self.root.after(500 if self.events.can_wake else 40, self._poll)
 
     def _look(self) -> None:
         """Handle everything that's new."""

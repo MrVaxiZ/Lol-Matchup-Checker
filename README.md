@@ -108,7 +108,8 @@ your lane opponent locks in. You don't need to type anything.
 - **Summoner spells** are next to everyone's portrait. In champ select only your team's: League hides the enemies' until the game.
 - **After the game** everything stays on the screen until your next champ select. If the game stops answering without having ended,
   because the connection was lost or it crashed, the title says **Disconnected** in red; once you're back in, it goes on by itself.
-  **↻ Refresh** clears it and asks League and the websites for everything again.
+  **↻ Refresh** clears it and asks League and the websites for everything again. During a game it keeps the game and loads the rest again.
+  If a website doesn't answer, the app tries again by itself after a few seconds.
 - **Summoner spell timer:** off until you switch it on under **⚙ Options**. Saw someone use a summoner spell? Click it in the app: it
   counts down and shows when it's back on the game's clock. It takes the spell's normal cooldown minus 5 seconds, the time you
   need to get to the app. Clicked by mistake? Click again. The app can't see by itself when a spell is used.
@@ -190,6 +191,7 @@ Every run downloads u.gg's latest data, so the numbers are always current. Live 
 |---|---|
 | Excel files | `Documents\LoL Matchup Checker` |
 | Settings, champion icons, live data | `%LOCALAPPDATA%\lol-matchup-checker` |
+| What went wrong, if anything did | `%LOCALAPPDATA%\lol-matchup-checker\errors.txt` |
 
 To remove everything, turn off **Start with Windows** first, then delete the .exe and those folders. Versions up to 2.1
 could download a browser to `%LOCALAPPDATA%\ms-playwright`. The app doesn't need it anymore, so you can delete that
