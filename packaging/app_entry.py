@@ -87,6 +87,14 @@ def selftest() -> int:
             page = ugg_data._get_bytes(builds.LOLALYTICS.format("shaco")).decode("utf-8", "replace")
             return "Shaco's damage: " + ", ".join(f"{v}% {k}" for k, v in builds.read_damage(page).percent().items())
         online("LoLalytics", dealt)
+
+        def taken():
+            from lol_matchup_checker import spells
+
+            page = ugg_data._get_bytes(builds.LOLALYTICS_VS.format("jinx", "leona") + "?lane=bottom").decode("utf-8", "replace")
+            found = spells.as_table(spells.read_spells(page), Lane.ADC)
+            return "Jinx against Leona: " + ", ".join(f"{'+'.join(s[8:] for s in p)} {g}" for p, (_w, g) in list(found.items())[:4])
+        online("LoLalytics' summoner spells", taken)
         online("u.gg builds", players)
         return f"{sum(i.finished for i in items.by_id.values())} finished items, patch {version}"
 

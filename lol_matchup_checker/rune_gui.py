@@ -8,7 +8,9 @@ from .build_gui import CardView
 from .gui import C, champion_slug
 from .options_gui import Switch
 from .runes import SHARD_ROWS, Advice, Rune, Setup
+from .live import SPELL_NAMES
 from .sheet import Button, Frame, Label, Other, paints
+from .spells import Choice, SpellAdvice
 
 TREE_COLORS = {8000: "#c8aa6e", 8100: "#dc4747", 8200: "#9faafc", 8400: "#a1d586", 8300: "#49aab9"}  # as in League
 
@@ -17,6 +19,8 @@ TREE_COLORS = {8000: "#c8aa6e", 8100: "#dc4747", 8200: "#9faafc", 8400: "#a1d586
 class RuneState:
     champ: dict
     advice: Advice | str  # "loading" or "failed"
+    spells: SpellAdvice | str | None = None  # which summoner spells to take. None: switched off
+    have: frozenset[str] = frozenset()  # the ones you have now
 
 
 class RuneView(CardView):
@@ -25,7 +29,8 @@ class RuneView(CardView):
         mine = self._matchup(ans)
         base = (state.champ["key"], s.rune_asked, s.like_for(state.champ["key"]), s.status_of(state.champ["key"]),
                 (ans.enemy, mine.win_rate, mine.games) if mine else ans.enemy if ans else None, tuple(sorted(s.builds.failed)),
-                self.screen.narrow, self._big())
+                self.screen.narrow, self._big(), str(state.spells), state.have, s.spell_asked,
+                tuple(self._spell_loaded(x) for c in state.spells.choices for x in c.spells) if isinstance(state.spells, SpellAdvice) else ())
         if not isinstance(advice, Advice):
             return base + (advice,)
         runes, pages = s.builds.runes, [advice.page, *(p for p, _note in advice.others)]
@@ -51,6 +56,12 @@ class RuneView(CardView):
         there = champion_slug(f"tree {tree}") in self.app.icons.raw
         if not there and self.s.builds.runes.tree_icons.get(tree):
             self.s.builds.tree_icon(tree, self.send_icon)
+        return there
+
+    def _spell_loaded(self, spell: str) -> bool:
+        there = champion_slug(f"spell {spell}") in self.app.icons.raw
+        if not there:
+            self.s.builds.spell_icon(spell, self.send_icon)
         return there
 
     def _rune(self, parent, rune: Rune, size: int, ring: str = "") -> Label:
@@ -183,6 +194,8 @@ class RuneView(CardView):
             self._label(line, f"{vs}{mine.games:,} games", fg="muted").pack(side="left")
         else:
             self.screen._card_head(box, "Your matchup", "shows up as soon as your lane opponent is known")
+        if state.spells:
+            self._spells(box, state)
         advice = state.advice
         if not isinstance(advice, Advice):
             return
@@ -204,3 +217,35 @@ class RuneView(CardView):
             self._label(card, note, "small", "muted", wraplength=px(480), justify="left").pack(anchor="w")
             self._goes_with(card, page, (px(3), 0), 0)
         self.failures(box, state.champ)
+
+    def _spells(self, box, state: RuneState) -> None:
+        """Which summoner spells to take, and what else could make sense."""
+        px, spells = self.px, state.spells
+        if self.s.rune_asked and not self.s.spell_asked and isinstance(spells, SpellAdvice):  # one question at a time
+            self.screen.ask(box, "This is a spell suggestion.", self.screen.keep_spells)
+        head = self._line(box, padx=px(14), pady=(px(8), px(2)))
+        self._label(head, "Summoner spells", "small", "gold").pack(side="left")
+        self.screen.help_mark(head, "spells").pack(side="left", padx=px(6))
+        if not isinstance(spells, SpellAdvice):
+            self._label(head, "loading…" if spells == "loading" else "couldn't be loaded yet", "small", "muted").pack(side="left")
+            return
+        first, *others = spells.choices
+        self._pair(box, first, 34, "h2", state.have)
+        for choice in others[:2 if self._big() else 1]:
+            self._pair(box, choice, 22, "small", state.have)
+
+    def _pair(self, box, choice: Choice, size: int, font: str, have: frozenset[str]) -> None:
+        px, icons = self.px, self.app.icons
+        line = self._line(box, padx=px(14), pady=px(3))
+        for spell in choice.spells:
+            photo = icons.get(f"spell {spell}", px(size)) if self._spell_loaded(spell) else None
+            Label(line, image=photo or icons.blank(px(size)), bg=C["panel"], bd=0).pack(side="left", padx=(0, px(4)))
+        text = Frame(line, bg=C["panel"])
+        text.pack(side="left", padx=(px(6), 0))
+        top = self._line(text)
+        self._label(top, " + ".join(SPELL_NAMES[s] for s in choice.spells), font).pack(side="left")
+        if have == set(choice.spells):
+            self._label(top, "✓ you have them", "small", "green").pack(side="left", padx=px(8))
+        if choice.warning:
+            self._label(top, choice.warning, "small", "yellow").pack(side="left", padx=px(8))
+        self._label(text, choice.why, "small", "muted", wraplength=px(320 if self.screen.narrow else 440), justify="left").pack(anchor="w")

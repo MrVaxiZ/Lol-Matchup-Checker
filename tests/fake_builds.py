@@ -105,6 +105,44 @@ def lolalytics_page(ad: int, ap: int, td: int) -> str:
                                        for k, n in rows) + "<div>Damage Taken:</div><div>43,019</div>")
 
 
+# how often pairs of summoner spells are taken: "spells/win rate/share/games", as LoLalytics had them in patch 16.24
+TAKEN = {
+    "jinx": "4_21/52.96/79.33/309750 3_4/52.39/7.49/29236 4_6/51.83/7.07/27622 1_4/52.22/5.3/20683 4_7/51.34/0.67/2604 4_14/46.71/0.09/334 4_11/50/0/9",
+    "jinx/leona": "4_21/52.85/58.27/5167 1_4/52.32/32.28/2863 4_6/51/4.51/400 3_4/48.81/4.25/377 4_7/54.9/0.58/51 4_14/16.67/0.07/6",
+    "jinx/amumu": "4_21/53.1/79.9/2179 1_4/49.08/9.94/271 4_6/57.36/4.73/129 3_4/60.83/4.4/120 4_7/40.91/0.81/22",
+    "jinx/zed": "4_21/54.24/80.8/7552 3_4/54.02/9.19/859 4_6/52.5/5.56/520 1_4/51.42/3.77/352 4_7/41.51/0.57/53",
+    "jinx/ahri": "4_21/51.85/78.52/10511 4_6/53.31/7.12/953 3_4/53.39/7.05/944 1_4/51.9/6.48/867 4_7/53.13/0.72/96",
+    "jinx/caitlyn": "4_21/54.62/84.8/15338 4_6/53.79/5.62/1017 1_4/57.05/4.94/894 3_4/51.67/3.64/658 4_7/58.22/0.81/146",
+    "darius": "4_6/51.67/65.15/173468 4_14/52.06/26.61/70853 3_4/51.48/6.94/18466 4_12/44.97/0.58/1532 6_14/50.39/0.39/1030 3_6/48.64/0.12/331",
+    "darius/aatrox": "4_6/51.08/59.95/3690 4_14/52.01/36.3/2234 3_4/57.23/2.7/166 6_14/40.74/0.44/27 4_12/54.55/0.36/22 3_6/62.5/0.13/8",
+    "darius/vayne": "4_6/52.68/62.88/2925 4_14/53.6/28.03/1304 3_4/50.85/7.61/354 4_12/51.52/0.71/33",
+    "darius/vayne top": "4_6/49.96/59.88/1327 4_14/47.58/20.49/454 3_4/51.23/18.32/406 4_12/38.46/0.59/13",
+    "lux": "4_7/53.19/44.15/2668 4_14/49.83/33.84/2045 3_4/53.43/20.04/1211 4_21/51.02/1.62/98",
+    "wukong": "4_11/52.76/99.73/193847 6_11/55.03/0.17/338 11_14/56.52/0.08/161 3_11/44.44/0.01/27",
+}
+
+
+def taken(name: str) -> list[list]:
+    """[[spell, spell, win rate, games]]"""
+    return [[*map(int, pair.split("_")), float(won), int(games)] for pair, won, _share, games in (x.split("/") for x in TAKEN[name].split())]
+
+
+def spells_page(rows: list[list]) -> str:
+    """The part of a LoLalytics page that has them: one list of everything, that refers to itself in base 36."""
+    objs: list = ["something", {"spell": "0", "other": "0"}, {"spells": "3!"}, {"1": "0"}] + ["x"] * 40
+
+    def put(x) -> str:
+        n, out = len(objs), ""
+        objs.append(x)
+        while n or not out:
+            n, out = n // 36, "0123456789abcdefghijklmnopqrstuvwxyz"[n % 36] + out
+        return out
+    table = put([put([put(f"{a}_{b}"), put(won), put(1.0), put(games)]) for a, b, won, games in rows])
+    objs.append({"skills": "0", "spells": table})
+    return ('<script type="qwik/json">{"no": 1}</script><p>Summoner Spells</p>'
+            f'<script type="qwik/json">{json.dumps({"refs": {}, "objs": objs})}</script><script>1</script>')
+
+
 def page(url: str) -> bytes:
     """Like ugg_data._get_bytes, for ProBuilds pages and item pictures."""
     if "/champions/details/" in url:
@@ -112,6 +150,12 @@ def page(url: str) -> bytes:
         return probuilds_page(name, styles=name in STYLES).encode()
     if url.startswith("https://lolalytics.com/lol/"):
         slug = url.split("/")[4]
+        if "?lane=" in url:  # the pages for summoner spells
+            name = slug + (f"/{url.split('/')[6]}" if "/vs/" in url else "")
+            name += " top" if "vslane=top" in url and f"{name} top" in TAKEN else ""
+            if name not in TAKEN:
+                raise NotFound(url)
+            return spells_page(taken(name)).encode()
         if slug not in DEALT:
             raise NotFound(url)
         return lolalytics_page(*DEALT[slug]).encode()

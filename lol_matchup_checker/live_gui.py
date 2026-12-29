@@ -30,6 +30,7 @@ from .rune_gui import RuneState, RuneView
 from .rune_page import Full, put
 from .runes import Advice, Setup
 from .sheet import Button, Frame, Label, Node, Other, Sheet, paints
+from .spells import PARTNER, SpellAdvice
 
 LANE_LABELS = {Lane.TOP: "Top", Lane.JG: "Jungle", Lane.MID: "Mid", Lane.ADC: "ADC", Lane.SUP: "Support"}
 GUI_LANE_KEYS = {"top": Lane.TOP, "jg": Lane.JG, "mid": Lane.MID, "adc": Lane.ADC, "sup": Lane.SUP}
@@ -61,6 +62,9 @@ HELP = {
              "What you already have counts too, and so does a kill streak. "
              "The later the item, the more this decides.\n\nIt follows what everyone buys during the game. "
              "The yellow lines say why an item fits this game.",
+    "spells": "How often players of your champion take these spells, in Emerald and above, also counted separately for the games "
+              "against each of these enemies (LoLalytics).\n\nThe suggestion puts together what all enemies change, and looks at "
+              "what your lane partner already has. That part is an estimate. The percentages are counted.",
     "quest_boots": "When a bot laner's role quest is done, the boots move to a slot of their own, and the game doesn't tell apps "
                    "what's in it. The app remembers your boots and notices most purchases from your gold. If it missed them, press the button.",
     "left_out": "It's usually built on your champion, but it would do too little in this game, so another item takes its place. "
@@ -174,6 +178,8 @@ class LiveState:
         self.build_asked = bool(live.get("build_asked", False))
         self.rune_tips = tk.BooleanVar(value=bool(live.get("rune_tips", True)))
         self.rune_asked = bool(live.get("rune_asked", False))
+        self.spell_tips = tk.BooleanVar(value=bool(live.get("spell_tips", True)))
+        self.spell_asked = bool(live.get("spell_asked", False))
         self.rune_import = tk.BooleanVar(value=bool(live.get("rune_import", False)))  # by itself, after you lock in
         self.importing = Import()
         self.imported_for: tuple | None = None  # (champion, chosen player, role) of the page that was imported by itself
@@ -194,7 +200,7 @@ class LiveState:
                                      "build_asked": self.build_asked, "behind_tips": self.behind_tips.get(),
                                      "behind_asked": self.behind_asked,
                                      "advice_tips": self.advice_tips.get(), "advice_asked": self.advice_asked,
-                                     "rune_tips": self.rune_tips.get(),
+                                     "rune_tips": self.rune_tips.get(), "spell_tips": self.spell_tips.get(), "spell_asked": self.spell_asked,
                                      "rune_asked": self.rune_asked, "rune_import": self.rune_import.get(), "spell_timers": self.spell_timers.get(), "like": self.like, "region": self.region,
                                      "typed": self.typed})
 
@@ -347,7 +353,17 @@ class LiveState:
         self.prefetch_builds(cid)
         advice = self.builds.advice(cid, d.my_lane or self.lane()[0], like)
         loading = not self.builds.ready(cid, like[0]) and not self.builds.gave_up(cid, like[0])
-        return RuneState(champ, advice or ("loading" if loading else "failed"))
+        return RuneState(champ, advice or ("loading" if loading else "failed"), self.spells_now(d, cid) if self.spell_tips.get() else None,
+                         frozenset(d.me.spells))
+
+    def spells_now(self, d: Draft, cid: int) -> SpellAdvice | str:
+        """Which summoner spells to take against the enemies that are known so far."""
+        lane, foe = d.my_lane or self.lane()[0], self.enemy()[0]
+        opponent = next((c for c in d.enemy_ids if foe and self.name(c) == foe), 0)
+        enemies = {c: lane if c == opponent else None for c in d.enemy_ids}
+        self.builds.prefetch_spells(cid, lane, enemies)
+        other = next((p for p in d.allies if not p.me and p.champion and p.lane and p.lane == PARTNER.get(lane)), None)
+        return self.builds.spell_advice(cid, lane, enemies, (self.name(other.champion), other.spells) if other else ("", ()))
 
     def import_runes(self, champ: dict, page: Setup, replace: int | None = None) -> None:
         """Make it the page in the League client. In the background; "import" comes back as an event."""
@@ -536,7 +552,7 @@ class LiveState:
     def option_changed(self, var: tk.BooleanVar) -> None:
         """Switched by hand: no need to ask about it any more."""
         for switch, asked in ((self.ban_tips, "ban_asked"), (self.build_tips, "build_asked"), (self.behind_tips, "behind_asked"), (self.advice_tips, "advice_asked"),
-                            (self.rune_tips, "rune_asked")):
+                            (self.rune_tips, "rune_asked"), (self.spell_tips, "spell_asked")):
             if var is switch:
                 setattr(self, asked, True)
         self.app.root.attributes("-topmost", self.on_top.get())
@@ -949,6 +965,12 @@ class LiveScreen:
     def leave(self) -> None:
         self.app.show_home()
 
+    def keep_spells(self, keep: bool) -> None:
+        self.s.spell_asked = True
+        self.s.spell_tips.set(keep)
+        self.s.save()
+        self.redraw()
+
     def keep_runes(self, keep: bool) -> None:
         self.s.rune_asked = True
         self.s.rune_tips.set(keep)
@@ -1330,7 +1352,7 @@ class LiveScreen:
         Label(txt, text=title, font=f["h1"], fg=C["text"], bg=C["panel"]).pack(anchor="w")
         subrow = Frame(txt, bg=C["panel"])
         subrow.pack(anchor="w")
-        Label(subrow, text=sub, font=f["small"], fg=C["muted"], bg=C["panel"]).pack(side="left")
+        Label(subrow, text=sub, font=f["small"], fg=C["muted"], bg=C["panel"], anchor="w").pack(side="left")
         if help_key:
             self.help_mark(subrow, help_key).pack(side="left", padx=px(5))
         return head

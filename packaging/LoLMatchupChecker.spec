@@ -14,7 +14,7 @@ hiddenimports += ["lol_matchup_checker.gui", "lol_matchup_checker.live_gui", "lo
                   "lol_matchup_checker.update_gui", "lol_matchup_checker.updater", "lol_matchup_checker.cli", "lol_matchup_checker.counters",
                   "lol_matchup_checker.ugg_data", "lol_matchup_checker.player", "lol_matchup_checker.tray", "lol_matchup_checker.builds",
                   "lol_matchup_checker.build_gui", "lol_matchup_checker.ingame", "lol_matchup_checker.runes", "lol_matchup_checker.rune_gui",
-                  "lol_matchup_checker.pages", "lol_matchup_checker.sheet", "lol_matchup_checker.deeplol", "lol_matchup_checker.people_gui", "lol_matchup_checker.options_gui", "lol_matchup_checker.rune_page", "lol_matchup_checker.tips", "pystray._win32"]
+                  "lol_matchup_checker.pages", "lol_matchup_checker.sheet", "lol_matchup_checker.deeplol", "lol_matchup_checker.people_gui", "lol_matchup_checker.options_gui", "lol_matchup_checker.rune_page", "lol_matchup_checker.tips", "lol_matchup_checker.spells", "pystray._win32"]
 
 a = Analysis(
     [str(ROOT / "packaging" / "app_entry.py")],

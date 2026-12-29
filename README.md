@@ -86,6 +86,9 @@ your lane opponent locks in. You don't need to type anything.
   the gold you have. The reason is written under each item, and it follows what everyone buys. If at least four of them deal mostly the
   same kind of damage, it says so on top, and which items protect you from it. The first time, it asks whether
   to keep showing it. Summoner's Rift only.
+- **Summoner spells next to the runes:** which two to take, from how often players of your champion really take them (LoLalytics,
+  Emerald and above), in general and against each enemy you can already see. Jinx players take Cleanse in 5% of their games, for example,
+  but in 32% against Leona. It also looks at what your lane partner has, so you don't both bring Heal. ✓ shows that you have them.
 - **Bot lane boots:** once the bot lane quest is done, your boots move to a slot of their own, and the game doesn't tell apps what's in it.
   The app remembers them, notices most later purchases from your gold, and plans six items plus boots. If it can't know (you
   started it in the middle of a game, for example), press **I have boots** next to them.
