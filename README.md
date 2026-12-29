@@ -73,7 +73,7 @@ your lane opponent locks in. You don't need to type anything.
   pages are in use, it asks before it replaces one of yours. It's off until you switch it on.
 - **Build like one player:** pros build quite differently. Click **Like: all pros** (or **⚙ Options → Runes and items
   like**) and pick a player who plays that champion a lot, say RaiderGO for Darius or Agurin for Elise. You get their runes
-  and their core items first; the rest still fits both teams. It's remembered for each champion. A red **S** marks
+  and their first item; their other core items count a lot, but only if they make sense in this game. It's remembered for each champion. A red **S** marks
   streamers, a blue **P** pros, and only players who have games on that champion are listed. **More players…** shows all of
   them with team, server and number of games, and takes any Riot ID (`Name#TAG`), also a friend's. Their latest matches
   are read from [DeepLoL](https://www.deeplol.gg): the runes, and the items in the order they bought them.
@@ -86,6 +86,12 @@ your lane opponent locks in. You don't need to type anything.
   the gold you have. The reason is written under each item, and it follows what everyone buys. If at least four of them deal mostly the
   same kind of damage, it says so on top, and which items protect you from it. The first time, it asks whether
   to keep showing it. Summoner's Rift only.
+- **Items that make no sense in your game are left out:** Frozen Heart against four mages, for example, even if the player you
+  follow always builds it. The app says which one it left out and why. It looks at armor and magic resist with League's own
+  formula (so a third armor item is worth less than the first), at what an item's passive needs (enemies who live off basic attacks,
+  crit, healing, shields), and at how you're doing: after three or more kills without dying, items that keep you alive count more,
+  Guardian Angel most of all. If all of a tank's usual items protect from the wrong kind of damage, another tank item takes their
+  place. How much each of these counts is a judgment, not a measured win rate.
 - **Advice for this game:** a few yellow lines, only if there's something to say and only what's certain from the game: most enemies deal
   the same kind of damage, someone heals and nobody cuts it (and the cheap part that already does), you still have no boots, or your
   build is done and an elixir is next. Next to the enemies: who is far ahead, who can survive a kill or block an ability, who deals a lot

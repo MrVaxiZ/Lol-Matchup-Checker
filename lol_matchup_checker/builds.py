@@ -7,10 +7,13 @@ Where the numbers come from:
   (see deeplol.py and runes.py).
 - Riot's Data Dragon: what each item costs, gives, and is built from.
 
-Only items that pros or many players really build on the champion are ever suggested. The two teams
-(what they play and, during the game, what they've bought) decide which of those fit best, and more
-so for later items: the first two are what the champion needs in any game. Items go with runes: builds
-played with another keystone than yours aren't mixed in.
+Only items that pros or many players really build on the champion are suggested. (Two exceptions: if all of a
+tank's usual items protect from the wrong kind of damage, another tank item takes their place, and whoever takes
+one of the two defensive boots can take the other.) The two teams
+(what they play and, during the game, what they've bought), what you already have and how you're doing
+decide which of those fit best, and more so for later items: the first is what the champion needs in any
+game. A player's or the pros' usual items are a strong vote, but one that does nothing in this game is left
+out (see useless). Items go with runes: builds played with another keystone than yours aren't mixed in.
 """
 
 from __future__ import annotations
@@ -64,6 +67,10 @@ USUAL_AMOUNT = 15_000  # damage to champions in a game, if it isn't known
 CLEAR_WAY_GOLD = 1000  # in attack damage or ability power: a starting item doesn't say anything yet
 STUNNERS = frozenset("""Alistar Amumu Annie Ashe Blitzcrank Braum Elise Galio Leona Lissandra Lux Malzahar Maokai Morgana
     Nautilus Neeko Ornn Rakan Rell Sejuani Sion Skarner TahmKench Thresh TwistedFate Veigar Vi Zac Zyra""".split())
+# Live off their basic attacks, besides the champions Riot calls marksmen first ...
+ATTACKERS = frozenset("""Azir Belveth Briar Fiora Gwen Irelia Jax Kayle MasterYi Nasus Nilah Nocturne Olaf Shyvana Trundle
+    Tryndamere Udyr Viego Volibear Warwick XinZhao Yasuo Yone""".split())
+CASTERS = frozenset("Corki Ezreal Jhin Smolder".split())  # ... and marksmen whom slower attacks hardly bother
 
 
 # ------------------------------------------------------------------ items
@@ -112,6 +119,20 @@ def _does(text: str, passives: set[str]) -> set[str]:
         out.add("stops_crits")
     if re.search(r"\d+%\s+Tenacity", plain):
         out.add("tenacity")
+    if re.search(r"Reduce the\s+Attack Speed", plain):
+        out.add("slows_attacks")
+    if re.search(r"incoming damage from\s+Attacks|struck by an\s+Attack", plain):
+        out.add("blocks_attacks")
+    if "wounds" in out and re.search(r"struck by an\s+Attack", plain):
+        out.add("thorns")  # only cuts the healing of those who attack you
+    if passives & {"Quicksilver", "Purify"}:
+        out.add("ends_stuns")
+    if "Lifeline" in passives and re.search(r"Taking\s+magic damage", plain):
+        out.add("only_magic")  # Maw's shield
+    if passives & {"Sacrifice", "Unmake"}:
+        out.add("helps_team")  # Knight's Vow, Abyssal Mask
+    if passives & {"Rebirth", "Time Stop"}:
+        out.add("saves_you")
     if passives & {"Giant Slayer", "Mist's Edge", "Torment"}:  # Dominik's, Ruined King, Liandry's
         out.add("beats_health")
     return out
@@ -382,6 +403,7 @@ class Situation:
     shown: tuple[float, dict[str, Mix]] | None = None  # Teams.physical and .mixes a moment ago
     dealt: dict[int, Mix] = field(default_factory=dict)  # champion -> what its damage usually consists of (LoLalytics)
     abilities: dict[int, list[Ability]] = field(default_factory=dict)
+    streak: int = 0  # your kills since you last died
 
 
 @dataclass
@@ -412,6 +434,7 @@ class Teams:
 
     going: dict[str, str] = field(default_factory=dict)  # enemy -> "AD", "AP" or "hybrid", if that's worth saying
     total: Mix = Mix(0.5, 0.5)  # their damage, all together
+    attackers: list[str] = field(default_factory=list)  # enemies who live off their basic attacks
 
 
 @dataclass(frozen=True)
@@ -600,6 +623,8 @@ def read_teams(s: Situation, items: Items) -> Teams:
             t.crit.append(name)
         if cid in STUNNERS:
             t.stunners.append(name)
+        if cid in ATTACKERS or f.champ["tags"][:1] == ["Marksman"] and cid not in CASTERS or any("AttackSpeed" in i.tags for i in done):
+            t.attackers.append(name)
     if total:
         t.physical = phys / total
         # it moves when someone changes what they build. That someone is a bit further ahead is no reason
@@ -624,55 +649,135 @@ def _names(names: list[str]) -> str:
     return ", ".join(names[:-1]) + (" and " if len(names) > 1 else "") + names[-1]
 
 
-def _protection(share: float) -> float:
-    """What armor or magic resist is worth against this share of the enemies' damage: -0.75 to 0.75."""
-    return max(-0.75, min(0.75, (share - 0.5) * 2.7))
+USUAL_ARMOR, USUAL_MR = 90, 50  # what champions have by themselves around the middle of a game
+SECOND_LIFE = 1.5  # how much more than armor or health an item helps that saves you from dying
+OWN_COUNTS = 0.6  # of what your items give: later in a game, enemies have more damage and penetration
 
 
-def fits(item: Item, t: Teams) -> list[tuple[float, str]]:
-    """How well an item fits this game: [(bonus, why)]. Bonuses are about -0.6 to 0.9; a malus has no text."""
+def _taken(physical: float, armor: float, mr: float) -> float:
+    """Which part of the enemies' damage gets through, by the game's own formula."""
+    return physical * 100 / (100 + USUAL_ARMOR + armor) + (1 - physical) * 100 / (100 + USUAL_MR + mr)
+
+
+def _protection(physical: float, armor: float, mr: float, have: tuple[float, float] = (0.0, 0.0)) -> float:
+    """What an item's armor or magic resist is worth in this game: -0.75 to 0.75. 0 is what it's worth against
+    evenly mixed damage if you have none yet. have: armor and magic resist from your other items."""
+    def less(p: float, a: float, m: float) -> float:
+        return 1 - _taken(p, a + armor, m + mr) / _taken(p, a, m)
+    have = have[0] * OWN_COUNTS, have[1] * OWN_COUNTS
+    return max(-0.75, min(0.75, 1.4 * (less(physical, *have) / less(0.5, 0, 0) - 1)))
+
+
+def useless(item: Item, t: Teams) -> str:
+    """Why an item does next to nothing for you in this game, whoever builds it: "4 of 5 enemies deal mostly AP".
+    "" if it does something. Items that also give damage always do."""
+    ad, ap, armor, mr, _health = item.stats
+    if item.boots or ad or ap or min(armor, mr) >= 20 or max(armor, mr) < 40 or "helps_team" in item.does:
+        return ""
+    kind, many = t.mostly()
+    wrong, share = ("AP", 1 - t.physical) if armor > mr else ("AD", t.physical)
+    if kind == wrong:
+        return f"{many} of {len(t.mixes)} enemies deal mostly {kind}"
+    return f"most of their damage is {wrong}" if share >= 0.65 else ""
+
+
+@dataclass(frozen=True)
+class Ahead:
+    """You're worth a lot to them, so don't die."""
+    worth: float  # how much staying alive counts, 0-1
+    why: str
+
+
+def is_ahead(s: Situation, items: Items) -> Ahead | None:
+    """From what's certain: your kills since you last died, and what everyone's items are worth.
+    (The game doesn't tell what the bounty on you is.)"""
+    mine, best = items.worth(s.me.items), max((items.worth(f.items) for f in s.enemies), default=0)
+    far = mine >= 5000 and mine >= 1.25 * best and mine - best >= 1500
+    if s.streak >= 3:
+        return Ahead(min(0.8, 0.35 + 0.08 * (s.streak - 3) + 0.1 * far), f"{s.streak} kills without dying: stay alive")
+    return Ahead(0.35, "you're far ahead: stay alive") if far else None
+
+
+def fits(item: Item, t: Teams, have: tuple[float, float] = (0.0, 0.0), ahead: Ahead | None = None) -> list[tuple[float, str]]:
+    """How well an item fits this game: [(bonus, why)]. Bonuses are about -0.75 to 0.9; below 0 it's why it doesn't fit.
+    have: armor and magic resist from the items you have before it."""
     out: list[tuple[float, str]] = []
-    armor, mr = item.stats[2] >= 20, item.stats[3] >= 20
+    ad, ap, armor, mr, _health = item.stats
     phys, magic = t.physical, 1 - t.physical
-    kind, _many = t.mostly()
-    if armor and mr:
+    kind, many = t.mostly()
+    if armor >= 20 and mr >= 20:
         out.append((0.1, ""))
-    elif armor:
-        out.append((_protection(phys), "good against physical damage" if phys >= 0.6 or kind == "AD" else ""))
-    elif mr:
-        out.append((_protection(magic), "good against magic damage" if magic >= 0.6 or kind == "AP" else ""))
-    if "wounds" in item.does:
-        if not t.healers:
-            out.append((-0.6, ""))
-        elif t.we_have_wounds:
-            out.append((0.1 * len(t.healers), ""))
+    elif armor >= 20 or mr >= 20:
+        worth = _protection(phys, armor, mr, have)
+        share, name, stat = (phys, "physical", "armor") if armor >= 20 else (magic, "magic", "magic resist")
+        against = kind == ("AD" if armor >= 20 else "AP")
+        if worth < 0:
+            wrong = "AP" if armor >= 20 else "AD"
+            why = (f"{many} of {len(t.mixes)} enemies deal mostly {wrong}" if kind == wrong else
+                   f"most of their damage is {wrong}" if share <= 0.4 else f"you already have enough {stat}")
+            out.append((worth * (0.4 if ad or ap else 1), why))  # its damage is worth the same in every game
         else:
-            out.append((min(0.9, 0.3 + 0.2 * len(t.healers)), f"cuts the healing of {_names(t.healers)}"))
+            out.append((worth, f"good against {name} damage" if share >= 0.6 or against else
+                        f"your build has no {stat} yet" if not have[armor < 20] and sum(have) >= 40 else ""))
+    if "slows_attacks" in item.does or "blocks_attacks" in item.does:
+        n, slows = len(t.attackers), "slows_attacks" in item.does
+        if n >= 2:
+            out.append(((0.15 if slows else 0.08) * n, f"{'slows' if slows else 'weakens'} the attacks of {_names(t.attackers)}"))
+        elif not n:
+            out.append((-0.4 if slows else -0.2, "none of them relies on basic attacks"))
+    if ahead:
+        safe = SECOND_LIFE if "saves_you" in item.does else 0.5 * protects(item, phys) if armor or mr or "Lifeline" in item.groups else 0
+        if safe >= 0.3:
+            out.append((ahead.worth * safe, ahead.why))
+    if "wounds" in item.does:
+        healers = t.healers
+        if "thorns" in item.does:  # mages and enchanters heal without ever hitting you
+            healers = [h for h in healers if h in t.attackers or h in t.mixes and t.mixes[h].physical >= 0.5]
+        if not healers:
+            out.append((-0.6, "it wouldn't cut anyone's healing" if t.healers else "none of them heals much"))
+        elif t.we_have_wounds:
+            out.append((0.1 * len(healers), ""))
+        else:
+            out.append((min(0.9, 0.4 + 0.2 * len(healers)), f"cuts the healing of {_names(healers)}"))
     for kind, who, word, lack in (("armor_pen", t.armored, "armor", "magic"), ("magic_pen", t.resistant, "magic resist", "physical")):
         if kind in item.does:
             if who:
                 out.append((min(0.8, 0.15 + 0.2 * len(who)), f"cuts through the {word} of {_names(who)}"))
             elif len(t.squishy) >= 4:
-                out.append((-0.35, ""))
+                out.append((-0.35, f"hardly any of them has {word}"))
             if t.we_lack == lack:
                 out.append((0.25, f"your team has hardly any {lack} damage, so they'll buy {word}"))
     if "lethality" in item.does:
         if len(t.squishy) >= 4:
             out.append((0.3, f"{len(t.squishy)} of them are squishy"))
         elif len(t.armored) >= 2:
-            out.append((-0.35, ""))
+            out.append((-0.35, f"{_names(t.armored)} have too much armor for it"))
     if "cuts_shields" in item.does:
-        out.append((0.25 + 0.2 * len(t.shielders), f"breaks the shields of {_names(t.shielders)}") if t.shielders else (-0.6, ""))
-    if "stops_crits" in item.does and t.crit:
-        out.append((0.4, f"{_names(t.crit)} {'builds' if len(t.crit) == 1 else 'build'} crit"))
+        out.append((0.25 + 0.2 * len(t.shielders), f"breaks the shields of {_names(t.shielders)}") if t.shielders else (-0.6, "none of them shields much"))
+    if "stops_crits" in item.does:
+        if t.crit:
+            out.append((0.4, f"{_names(t.crit)} {'builds' if len(t.crit) == 1 else 'build'} crit"))
+        elif not t.attackers:
+            out.append((-0.25, "none of them builds crit"))
     if "tenacity" in item.does and t.stunners:
         n = len(t.stunners)
         out.append((0.15 * n, f"shortens the stuns of {_names(t.stunners)}" if n >= 2 else ""))
+    if "ends_stuns" in item.does:
+        n = len(t.stunners)
+        out.append((0.15 * n, f"ends the stuns of {_names(t.stunners)}") if n else (-0.4, "hardly any of them can stun"))
+    if "only_magic" in item.does and phys >= 0.6:
+        out.append((-0.3, "its shield only stops magic damage"))
     if "beats_health" in item.does and len(t.healthy) >= 2:
         out.append((0.3, f"hurts {_names(t.healthy)}, who have a lot of health"))
     if item.tanky and not t.we_have_tank:
         out.append((0.25, "your team has no other tank"))
     return out
+
+
+def stand_ins(items: Items, t: Teams) -> list[Item]:
+    """Tank items every tank can use, against the kind of damage these enemies deal."""
+    return [i for i in items.by_id.values() if i.finished and i.tanky and not i.boots and not i.stats[0] and not i.stats[1]
+            and max(i.stats[2:4]) >= 40 and "helps_team" not in i.does and "thorns" not in i.does and not useless(i, t)]
 
 
 def protects(item: Item, physical: float) -> float:
@@ -698,6 +803,8 @@ def catches_up(item: Item, b: Behind, physical: float) -> list[tuple[float, str]
 # ------------------------------------------------------------------ the suggestion
 
 SITUATION_COUNTS = (0.15, 0.3, 0.6, 0.8, 0.9, 0.9)  # by how many finished items you have before it
+
+LIKE_COUNTS = (1.5, 0.7, 0.4)  # what it counts that the player you follow builds an item first, second, third
 
 
 @dataclass
@@ -726,6 +833,7 @@ class Build:
     advice: list = field(default_factory=list)  # tips.py: what else to buy
     watch: list = field(default_factory=list)  # and what to watch out for
     usual: list[Item] = field(default_factory=list)  # behind: what you'd build next if you weren't
+    left_out: tuple[Item, str] | None = None  # what the player or the pros usually build, and why you shouldn't now
 
 
 def same_style(pro: list[ProGame], keystone: int) -> tuple[list[ProGame], int]:
@@ -785,8 +893,8 @@ def suggest(s: Situation, items: Items, pro: list[ProGame], overview: Overview |
             like: str = "", overview_keystone: int = 0) -> Build | None:
     """Your build for this game, or None if nothing is known about the champion.
 
-    core: the first items that go with your runes, in order. like: they're this player's (then they come
-    first, whatever the teams are); this player's own games in `pro` also count more."""
+    core: the first items that go with your runes, in order. like: they're this player's (then they count
+    more, but only the first one is safe from the others); this player's own games in `pro` also count more."""
     pro, style = same_style(pro, s.keystone)
     fits_runes = not (s.keystone and overview_keystone) or s.keystone == overview_keystone
     # ProBuilds doesn't say which role a game was in, but the opponent gives it away
@@ -834,9 +942,23 @@ def suggest(s: Situation, items: Items, pro: list[ProGame], overview: Overview |
     if not usual:
         return None
 
+    one, other = (items.by_name.get(n, 0) for n in ("Plated Steelcaps", "Mercury's Treads"))
+    for a, b_ in ((one, other), (other, one)):  # whoever takes one of these can take the other: it depends on the enemies
+        if a in usual and b_ in items.by_id:
+            usual.setdefault(b_, 0.5 * usual[a])
+
     teams = read_teams(s, items)
-    matches = {cid: fits(items.by_id[cid], teams) for cid in usual}
-    bonus = {cid: sum(b for b, _why in m) for cid, m in matches.items()}
+    ahead = is_ahead(s, items)
+    pointless = {cid: why for cid in usual if (why := useless(items.by_id[cid], teams))}
+    matches: dict[int, list[tuple[float, str]]] = {}  # how everything fits with the items chosen so far
+    bonus: dict[int, float] = {}
+
+    def judge() -> None:
+        have = tuple(sum(r.item.stats[n] for r in rows) for n in (2, 3))
+        late = ahead if sum(not r.item.boots for r in rows) >= 2 else None  # the first two are for getting strong
+        for cid in usual:
+            matches[cid] = fits(items.by_id[cid], teams, have, late)
+            bonus[cid] = sum(x for x, _why in matches[cid])
     b = s.behind
     lane_physical = damage_mix(b.champ, b.items, items, s.dealt)[0].physical if b else 0.5
     catch_up = {cid: catches_up(items.by_id[cid], b, lane_physical) for cid in usual} if b else {}
@@ -867,11 +989,13 @@ def suggest(s: Situation, items: Items, pro: list[ProGame], overview: Overview |
 
     def score(cid: int, done: int) -> float:
         value = usual[cid] + SITUATION_COUNTS[min(done, 5)] * bonus[cid] * (0.4 + 0.6 * usual[cid])
+        if ahead and done >= 2 and "saves_you" in items.by_id[cid].does:  # rare only because most games end before it
+            value += SITUATION_COUNTS[min(done, 5)] * SECOND_LIFE * ahead.worth * 0.6 * (1 - usual[cid])
         behind = catching_up()
         if behind:
             value += sum(x for x, _why in catch_up[cid]) * (0.2 + 0.8 * usual[cid])
         if order and done < (len(order) if like and first else 2):  # the usual order of the first items, whatever the enemies are
-            early = (1.5 if like and first else 0.5) - 0.25 * abs(order.index(cid) - done) if cid in order[:3] else -0.2
+            early = (LIKE_COUNTS[done] if like and first else 0.5) - 0.25 * abs(order.index(cid) - done) if cid in order[:3] else -0.2
             value += early * (0.5 if behind else 1)
         return value + 0.6 * started.get(cid, 0)
 
@@ -897,6 +1021,7 @@ def suggest(s: Situation, items: Items, pro: list[ProGame], overview: Overview |
         groups.update(item.groups)
 
     while len(rows) < slots:
+        judge()
         done = sum(not r.item.boots for r in rows)
         need_boots = not any(r.item.boots for r in rows)
         if need_boots:
@@ -912,7 +1037,30 @@ def suggest(s: Situation, items: Items, pro: list[ProGame], overview: Overview |
         choice = [c for c in usual if not items.by_id[c].boots and not excluded(c)]
         if not choice:
             break
+        sensible = [c for c in choice if c not in pointless or started.get(c, 0) >= 0.5
+                  or like and order[:1] == [c] and not done and items.by_id[c].stats[4] >= 300  # their first one is good for more
+                  or catching_up() and protects(items.by_id[c], lane_physical) >= 0.4]
+        if not sensible:  # a tank's usual items all protect from the wrong damage: take the same kind of item for the right one
+            for i in stand_ins(items, teams):
+                usual.setdefault(i.id, 0.05)
+                if b:
+                    catch_up.setdefault(i.id, catches_up(i, b, lane_physical))
+            judge()
+            sensible = [c for c in usual if c not in choice and not items.by_id[c].boots and not excluded(c)]
+        choice = sensible or choice
         add(max(choice, key=lambda c: score(c, done)))
+
+    def left_out() -> tuple[Item, str] | None:
+        """What you'd expect in this build, if this game speaks against it."""
+        chosen = {r.item.id for r in rows}
+        for cid in [i.id for i in first if like] + sorted((c for c in usual if shown.get(c, 0) >= 0.4), key=lambda c: -shown[c]):
+            item = items.by_id[cid]
+            if cid in chosen or item.boots or any(item.groups & r.item.groups for r in rows):
+                continue
+            worst, why = min(matches.get(cid) or [(0, "")])
+            if cid in pointless or worst <= -0.2 and why:
+                return item, pointless.get(cid) or why
+        return None
 
     todo = [r for r in rows if not r.owned]
     if todo and started:  # nearly done with a later one: finish that first
@@ -924,6 +1072,8 @@ def suggest(s: Situation, items: Items, pro: list[ProGame], overview: Overview |
 
     build = Build(s.me.champ["name"], rows, teams, len(pro), style, like, own, behind=b)
     build.next = next((r.item for r in rows if not r.owned), None)
+    if build.next:
+        build.left_out = left_out()
     if b:
         normal = suggest(replace(s, behind=None), items, pro, overview, role_share, core=core, like=like, overview_keystone=overview_keystone)
         build.usual = [r.item for r in normal.rows if not r.owned]

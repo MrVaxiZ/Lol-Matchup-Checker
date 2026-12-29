@@ -288,8 +288,12 @@ def test_like_raidergo(loaded):
     for enemies in (TANKS, MAGIC, PHYSICAL):
         b1 = b.suggest(game(SURGE, enemies), like)
         core = [r.item.name for r in b1.rows if not r.item.boots][:3]
-        assert core == ["Youmuu's Ghostblade", "Dead Man's Plate", "Death's Dance"] and b1.like == "RaiderGO"
-        assert sum(r.core_of == "RaiderGO" for r in b1.rows) == 3 and len(b1.rows) == 6
+        assert core[0] == "Youmuu's Ghostblade" and b1.like == "RaiderGO"
+        if enemies == MAGIC:  # an item with nothing but armor and health
+            assert "Dead Man's Plate" not in names(b1) and (b1.left_out[0].name, b1.left_out[1]) == ("Dead Man's Plate", "4 of 5 enemies deal mostly AP")
+        else:
+            assert core == ["Youmuu's Ghostblade", "Dead Man's Plate", "Death's Dance"] and not b1.left_out
+        assert sum(r.core_of == "RaiderGO" for r in b1.rows) == (2 if enemies == MAGIC else 3) and len(b1.rows) == 6
     assert names(b.suggest(game(SURGE, MAGIC), like)) != names(b.suggest(game(SURGE, PHYSICAL), like))  # the rest fits the teams
     assert names(b.suggest(game(CONQUEROR), like))[0] == "Stridebreaker"  # his other setup, if you took its keystone
 

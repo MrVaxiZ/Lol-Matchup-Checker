@@ -53,10 +53,14 @@ HELP = {
             "change the order of your picks. You can turn it off under ⚙ Options.",
     "usual": "How this champion does in this matchup compared with how it usually does in the lane.\n\n"
              "+8.9 = 8.9 points better than usual: the matchup itself suits it, it's not just a strong champion.",
-    "build": "Only items that pros or many players really build on this champion. Which of them, and in which order, "
+    "build": "Items that pros or many players really build on this champion (or another tank item, if all of a tank's usual ones "
+             "protect from the wrong damage). Which of them, and in which order, "
              "depends on both teams: their damage, tanks, healing, shields and crit, and what your own team lacks. "
-             "The later the item, the more the teams decide.\n\nIt follows what everyone buys during the game. "
+             "What you already have counts too, and so does a kill streak. "
+             "The later the item, the more this decides.\n\nIt follows what everyone buys during the game. "
              "The yellow lines say why an item fits this game.",
+    "left_out": "It's usually built on your champion, but it would do too little in this game, so another item takes its place. "
+                "It's a judgment, not a measured win rate: build it anyway if you see it differently.",
     "damage": "AD = physical damage, armor protects you.\nAP = magic damage, magic resist protects you.\n"
               "TD = true damage: armor and magic resist do nothing, only more health helps.\n\n"
               "The numbers are averages from many real games of that champion (LoLalytics), not a measurement of this one: the game "
@@ -466,7 +470,7 @@ class LiveState:
             enemies = team(game.enemies)
             return Situation(Fighter(me, game.me.items, spells=game.me.spells), game.me.lane or lane or self.lane()[0], team(game.allies),
                              enemies, game.gold, game.seconds, game.me.keystone, self.behind(game), game.me.runes,
-                             self.shown_damage(enemies))
+                             self.shown_damage(enemies), streak=game.me.streak)
         if draft and draft.me and draft.me.champion in self.builds.champions:
             by_key = self.builds.champions
             return Situation(Fighter(by_key[draft.me.champion], spells=draft.me.spells), lane or self.lane()[0],

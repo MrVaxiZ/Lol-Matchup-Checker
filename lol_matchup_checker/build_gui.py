@@ -89,7 +89,7 @@ class BuildView(CardView):
         shown = [r.item for r in state.rows] + state.start + state.buy_now
         b = state.behind
         return base + (b and (b.champ["name"], b.gold, b.levels, tuple(i.id for i in state.usual)), tuple((r.item.id, r.owned, *r.why) for r in state.rows), state.missing_gold, state.pro_games, state.keystone, state.like,
-                       tuple(i.id for i in state.start + state.buy_now), str(state.teams), str(state.advice), str(state.watch), tuple(f.champ["key"] in s.builds.abilities for f in situation.enemies),
+                       tuple(i.id for i in state.start + state.buy_now), str(state.teams), str(state.advice), str(state.watch), state.left_out and (state.left_out[0].id, state.left_out[1]), tuple(f.champ["key"] in s.builds.abilities for f in situation.enemies),
                        tuple(bool(self.item_picture(i, 32)) for i in shown))
 
     # ---- top: both teams
@@ -175,6 +175,8 @@ class BuildView(CardView):
         self._advice(box, state.advice[:(2 if self.screen.room > 12 else 1) - bool(state.behind)])
         if state.next:
             self._next(box, state, next(row for row in state.rows if row.item.id == state.next.id))
+        if state.left_out:
+            self._left_out(box, state)
         self._then(box, state)
 
     def _advice(self, box, tips: list) -> None:
@@ -210,6 +212,17 @@ class BuildView(CardView):
             self._items(line, state.buy_now, 22)
             if not state.buy_now:
                 self._label(line, "nothing yet, keep farming", "small", "muted").pack(side="left")
+
+    def _left_out(self, box, state: Build) -> None:
+        """What the player or the pros build, but this game speaks against: so you know, and can still do it."""
+        px, (item, why) = self.px, state.left_out
+        line = self._line(box, padx=px(14), pady=(0, px(6)))
+        photo = self.item_picture(item, 22, grey=True)
+        if photo:
+            Label(line, image=photo, bg=C["panel"], bd=0).pack(side="left", padx=(0, px(8)))
+        self._label(line, f"No {item.name}: ", "small", "text").pack(side="left")
+        self._label(line, why, "small", "muted").pack(side="left")
+        self.screen.help_mark(line, "left_out").pack(side="left", padx=px(6))
 
     def _then(self, box, state: Build) -> None:
         """The items after that, and what you already have."""

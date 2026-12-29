@@ -446,6 +446,9 @@ class Popup:
         box.pack()
         fill(box)
         top.update_idletasks()
+        if not by.winfo_exists():  # the screen was redrawn at this very moment, and the box went with it
+            self.top = None
+            return
         near = on_screen(by)
         x, y = spot_below(near, (top.winfo_reqwidth(), top.winfo_reqheight()), monitors(by), px(6), near[0] + (px(10) if x is None else x))
         top.geometry(f"+{x}+{y}")
