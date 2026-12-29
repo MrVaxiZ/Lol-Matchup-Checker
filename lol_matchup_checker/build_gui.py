@@ -16,6 +16,7 @@ DAMAGE = {"AD": ("#ee8a5c", "#c1602f"), "AP": ("#7ea8f8", "#3f6fc4"), "TD": ("#f
           "hybrid": ("#c9a2f2", "#8d63c0")}
 HELPS = {"AD": "armor helps, magic resist hardly", "AP": "magic resist helps, armor hardly",
          "hybrid": "you need both armor and magic resist"}
+QUEST_POSSIBLE = 480  # seconds: hardly any bot laner has the role quest done before
 KINDS = {"AD": "physical damage", "AP": "magic damage", "TD": "true damage"}
 
 
@@ -89,8 +90,24 @@ class BuildView(CardView):
         shown = [r.item for r in state.rows] + state.start + state.buy_now
         b = state.behind
         return base + (b and (b.champ["name"], b.gold, b.levels, tuple(i.id for i in state.usual)), tuple((r.item.id, r.owned, *r.why) for r in state.rows), state.missing_gold, state.pro_games, state.keystone, state.like,
-                       tuple(i.id for i in state.start + state.buy_now), str(state.teams), str(state.advice), str(state.watch), state.left_out and (state.left_out[0].id, state.left_out[1]), tuple(f.champ["key"] in s.builds.abilities for f in situation.enemies),
+                       tuple(i.id for i in state.start + state.buy_now), str(state.teams), str(state.advice), str(state.watch), state.some_boots, self._may_have_boots(state, situation), state.left_out and (state.left_out[0].id, state.left_out[1]), tuple(f.champ["key"] in s.builds.abilities for f in situation.enemies),
                        tuple(bool(self.item_picture(i, 32)) for i in shown))
+
+    @staticmethod
+    def _may_have_boots(state: Build, situation: Situation) -> bool:
+        """The boots are still to buy, but they could be in the bot laner's quest slot, which the game doesn't show."""
+        return (situation.lane == Lane.ADC and situation.gold is not None and any(r.item.boots and not r.owned for r in state.rows)
+                and (situation.quest_done or situation.seconds >= QUEST_POSSIBLE and not situation.normal_boots))
+
+    def _have_boots(self, parent) -> None:
+        px = self.px
+
+        def yes() -> None:
+            self.s.have_boots()
+            self.screen.redraw()
+        line = self._line(parent, pady=(px(3), 0))
+        Button(line, "I have boots", yes, font=self.f["small"], bg=C["line"], hover=C["hover"], padx=px(8), pady=px(1)).pack(side="left")
+        self.screen.help_mark(line, "quest_boots").pack(side="left", padx=px(6))
 
     # ---- top: both teams
 
@@ -174,10 +191,10 @@ class BuildView(CardView):
             self._behind(box, state)
         self._advice(box, state.advice[:(2 if self.screen.room > 12 else 1) - bool(state.behind)])
         if state.next:
-            self._next(box, state, next(row for row in state.rows if row.item.id == state.next.id))
+            self._next(box, state, next(row for row in state.rows if row.item.id == state.next.id), situation)
         if state.left_out:
             self._left_out(box, state)
-        self._then(box, state)
+        self._then(box, state, situation)
 
     def _advice(self, box, tips: list) -> None:
         px, roomy = self.px, self.screen.room > 12
@@ -186,7 +203,7 @@ class BuildView(CardView):
             if roomy and tip.more:
                 self._label(box, tip.more, "small", "muted").pack(anchor="w", padx=px(14), pady=(0, px(7)))
 
-    def _next(self, box, state: Build, row) -> None:
+    def _next(self, box, state: Build, row, situation: Situation) -> None:
         """What to buy now, bigger than the rest: that's what you look for between two fights."""
         px = self.px
         card = Frame(box, bg=C["card"])
@@ -203,6 +220,8 @@ class BuildView(CardView):
                 side="right", padx=px(12))
         self._label(line, row.item.name, "h1", "gold").pack(side="left")
         self._why(text, row)
+        if row.item.boots and self._may_have_boots(state, situation):
+            self._have_boots(text)
         line = self._line(text, pady=(px(6), 0))
         if state.start:
             self._label(line, "Start with", "small", "muted").pack(side="left", padx=(0, px(8)))
@@ -224,7 +243,7 @@ class BuildView(CardView):
         self._label(line, why, "small", "muted").pack(side="left")
         self.screen.help_mark(line, "left_out").pack(side="left", padx=px(6))
 
-    def _then(self, box, state: Build) -> None:
+    def _then(self, box, state: Build, situation: Situation) -> None:
         """The items after that, and what you already have."""
         px = self.px
         grid = Frame(box, bg=C["panel"])
@@ -245,16 +264,20 @@ class BuildView(CardView):
             cell.grid(row=n, column=2, sticky="we", padx=px(6))
             self._label(cell, row.item.name, "h2").pack(anchor="w")
             self._why(cell, row)
+            if row.item.boots and self._may_have_boots(state, situation):
+                self._have_boots(cell)
             share = "" if not state.pro_games else "–" if row.pro_share is None else f"{100 * row.pro_share:.0f}%"
             self._label(grid, share, "body", "muted").grid(row=n, column=3, sticky="e", padx=px(8))
         owned = [row.item for row in state.rows if row.owned]
-        if owned:
+        if owned or state.some_boots:
             line = self._line(box, padx=px(14), pady=(0, px(8)))
             self._label(line, "✓ Done", "small", "green").pack(side="left", padx=(0, px(8)))
             for item in owned:
                 tile = Frame(line, bg=C["panel"])
                 tile.pack(side="left", padx=(0, px(6)))
                 self._picture(tile, item, 26)
+            if state.some_boots:
+                self._label(line, "and boots" if owned else "boots", "small", "muted").pack(side="left")
 
     def _picture(self, tile, item: Item, size: int) -> None:
         photo = self.item_picture(item, size)

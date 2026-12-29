@@ -23,7 +23,7 @@ from .options_gui import OptionsWindow
 from .player import team_gaps
 from .builds import Behind, Build, BuildData, Fighter, Situation, is_behind
 from .deeplol import SERVERS
-from .ingame import Game, GameWatcher
+from .ingame import Game, GameWatcher, QuestBoots
 from . import tips
 from .build_gui import BuildView
 from .rune_gui import RuneState, RuneView
@@ -61,6 +61,8 @@ HELP = {
              "What you already have counts too, and so does a kill streak. "
              "The later the item, the more this decides.\n\nIt follows what everyone buys during the game. "
              "The yellow lines say why an item fits this game.",
+    "quest_boots": "When a bot laner's role quest is done, the boots move to a slot of their own, and the game doesn't tell apps "
+                   "what's in it. The app remembers your boots and notices most purchases from your gold. If it missed them, press the button.",
     "left_out": "It's usually built on your champion, but it would do too little in this game, so another item takes its place. "
                 "It's a judgment, not a measured win rate: build it anyway if you see it differently.",
     "damage": "AD = physical damage, armor protects you.\nAP = magic damage, magic resist protects you.\n"
@@ -149,6 +151,7 @@ class LiveState:
         self.game: Game | None = None  # who has what. Stays after the game, until the next champ select or "Refresh"
         self.over = False  # that game is over, for sure
         self.latest_game: Game | None = None  # the same, but not forgotten: to know a new one from the same one again
+        self.quest_boots = QuestBoots()
         self.last_draft: Draft | None = None  # the champ select this game came from
         self.builds: BuildData | None = None
         self.record: dict[int, tuple[int, int]] = {}  # your own (wins, losses) per champion id, lately
@@ -443,6 +446,8 @@ class LiveState:
                 game.clock < last.clock - 60):  # another game
             self.timers.clear()
             self.was_behind, self.their_damage = False, None
+            self.quest_boots = QuestBoots()
+        self.quest_boots.follow(game, self.builds.items if self.builds else None)
         self.game = self.latest_game = game
         if game.over:
             self.over = True
@@ -488,13 +493,22 @@ class LiveState:
             enemies = team(game.enemies)
             return Situation(Fighter(me, game.me.items, spells=game.me.spells), game.me.lane or lane or self.lane()[0], team(game.allies),
                              enemies, game.gold, game.seconds, game.me.keystone, self.behind(game), game.me.runes,
-                             self.shown_damage(enemies), streak=game.me.streak)
+                             self.shown_damage(enemies), streak=game.me.streak, quest_done=game.me.quest_done,
+                             normal_boots=not game.me.quest_done and any(i.boots for c in game.me.items if (i := self.builds.items and self.builds.items.by_id.get(c))))
         if draft and draft.me and draft.me.champion in self.builds.champions:
             by_key = self.builds.champions
             return Situation(Fighter(by_key[draft.me.champion], spells=draft.me.spells), lane or self.lane()[0],
                              [Fighter(by_key[p.champion], spells=p.spells) for p in draft.allies if not p.me and p.champion in by_key],
                              [Fighter(by_key[c]) for c in draft.enemy_ids if c in by_key])
         return None
+
+    def have_boots(self) -> None:
+        """You said so: after the bot lane quest the game doesn't show them (ingame.QuestBoots)."""
+        self.quest_boots.say()
+        me, items = self.game and self.game.me, self.builds.items
+        if me and items:
+            me.quest_done = True
+            me.items = [i for i in me.items if i not in items.by_id or not items.by_id[i].boots]
 
     def behind(self, game: Game) -> Behind | None:
         """Is your lane opponent clearly ahead of you?"""

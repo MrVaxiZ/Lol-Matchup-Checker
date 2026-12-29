@@ -356,8 +356,11 @@ def is_behind(me: GamePlayer, foe: GamePlayer, my_gold: int, items: Items, was: 
     What they own is certain, what they haven't spent yet isn't shown. So it goes by minions, kills and
     assists, but never below what the items prove, nor more than 1,500 unspent gold above it.
     was: you were behind a moment ago. Then it takes a real comeback to end it, so the build doesn't flicker."""
-    theirs = items.worth(foe.items)
-    proven = theirs - items.worth(me.items) - my_gold
+    def boots(p: GamePlayer) -> set[int]:
+        return {i for i in p.items if i in items.by_id and items.by_id[i].boots}
+    hidden = set() if me.lane != Lane.ADC or boots(me) and boots(foe) else boots(me) | boots(foe)  # see ingame.QuestBoots
+    theirs = items.worth(i for i in foe.items if i not in hidden)
+    proven = theirs - items.worth(i for i in me.items if i not in hidden) - my_gold
     gold = min(max(foe.earned - me.earned, proven), proven + 1500)
     levels = foe.level - me.level
     enough = max(700, 0.1 * theirs) * (0.5 if was else 1)
@@ -405,6 +408,8 @@ class Situation:
     dealt: dict[int, Mix] = field(default_factory=dict)  # champion -> what its damage usually consists of (LoLalytics)
     abilities: dict[int, list[Ability]] = field(default_factory=dict)
     streak: int = 0  # your kills since you last died
+    quest_done: bool = False  # bot lane: your boots have a slot of their own. Maybe it's not known which ones they are
+    normal_boots: bool = False  # you have boots (of any kind) in a normal slot
 
 
 @dataclass
@@ -835,6 +840,7 @@ class Build:
     watch: list = field(default_factory=list)  # and what to watch out for
     usual: list[Item] = field(default_factory=list)  # behind: what you'd build next if you weren't
     left_out: tuple[Item, str] | None = None  # what the player or the pros usually build, and why you shouldn't now
+    some_boots: bool = False  # you have boots, but it isn't known which
 
 
 def same_style(pro: list[ProGame], keystone: int) -> tuple[list[ProGame], int]:
@@ -967,8 +973,10 @@ def suggest(s: Situation, items: Items, pro: list[ProGame], overview: Overview |
     owned = items.finished(s.me.items)
     rows = [BuildRow(i, True, shown.get(i.id), [], like if like and i in first else "") for i in owned]
     groups = {g for i in owned for g in i.groups}
-    slots = 5 if s.lane == Lane.SUP else 6  # the support item takes a place
+    slots = 5 if s.lane == Lane.SUP else 7 if s.quest_done else 6  # the support item takes a place
     has_boots = any(i.boots for i in owned)
+    if s.quest_done and not has_boots and not any(i in items.by_id and items.by_id[i].boots for i in s.me.items):
+        has_boots, slots = True, slots - 1  # you have some, but it isn't known which: they're not in the list
     if not has_boots and not any(items.by_id[c].boots for c in usual):
         slots -= 1  # Cassiopeia
 
@@ -1024,8 +1032,7 @@ def suggest(s: Situation, items: Items, pro: list[ProGame], overview: Overview |
     while len(rows) < slots:
         judge()
         done = sum(not r.item.boots for r in rows)
-        need_boots = not any(r.item.boots for r in rows)
-        if need_boots:
+        if not has_boots and not any(r.item.boots for r in rows):
             def boots_score(c: int) -> float:
                 extra = sum(x for x, _why in catch_up[c]) if b else 0
                 return (0.4 + 0.6 * usual[c]) * (1 + 0.8 * bonus[c] + extra) * (0.5 + usual[c])
@@ -1072,6 +1079,7 @@ def suggest(s: Situation, items: Items, pro: list[ProGame], overview: Overview |
             rows.insert(len(rows) - len(todo) + 1, nearest)
 
     build = Build(s.me.champ["name"], rows, teams, len(pro), style, like, own, behind=b)
+    build.some_boots = has_boots and not any(r.item.boots for r in rows)
     build.next = next((r.item for r in rows if not r.owned), None)
     if build.next:
         build.left_out = left_out()

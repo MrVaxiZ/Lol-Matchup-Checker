@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .builds import HEALERS, Build, Item, Items, Situation, bought_way, labels
+from .data import Lane
 from .player import damage, is_tank
 
 MAGICAL_FOOTWEAR = 8304  # you get boots later, and can't buy any before
@@ -95,7 +96,9 @@ def _mostly(build: Build) -> Tip | None:
 
 def _boots(s: Situation, build: Build, items: Items) -> Tip | None:
     boots = next((r.item for r in build.rows if r.item.boots and not r.owned), None)
-    if not boots or s.seconds < BOOTS_BY or MAGICAL_FOOTWEAR in s.my_runes or not s.my_runes or any(
+    if not boots or s.lane == Lane.ADC:  # (they may be in the quest slot, which the game doesn't show)
+        return None
+    if s.seconds < BOOTS_BY or MAGICAL_FOOTWEAR in s.my_runes or not s.my_runes or any(
             i.boots for c in s.me.items if (i := items.by_id.get(c))):
         return None
     simple = items.by_id.get(items.by_name.get("Boots", 0))
