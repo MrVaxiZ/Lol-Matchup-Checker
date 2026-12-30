@@ -83,6 +83,23 @@ def selftest() -> int:
             return f"{who}; RaiderGO: {len(games)} latest Darius games, last one: {last}; pros seen on the way: {len(people.known)}"
         online("DeepLoL", latest)
 
+        def playing():
+            """Who's listed for Darius, and can they be loaded?"""
+            from collections import Counter
+
+            from lol_matchup_checker import deeplol
+
+            site = deeplol.DeepLol(ugg_data._get_json, deeplol.People())
+            mains = site.mains(122)
+            games = builds.read_probuilds(ugg_data._get_bytes(builds.PROBUILDS + "Darius").decode("utf-8", "replace"), items, rune_list)
+            pros = {n: [g.match for g in games if g.player == n] for n, many in Counter(g.player for g in games).items() if many >= builds.PRO_PLAYS_IT}
+            loaded = {n: sum(bool(runes.tidy(g["runes"], rune_list)) for g in site.played(ids, 122)[0].values()) for n, ids in pros.items()}
+            first = max(mains, key=lambda m: m["games"])
+            his = site.latest(deeplol.Account(*first["account"]), 122, puuid=first["puuid"])["games"]
+            return (f"{len({m['name'] for m in mains})} pros and streamers mainly play Darius; {first['name']}: {sum(g['champion'] == 122 for g in his)} games loaded; "
+                    "ProBuilds: " + ", ".join(f"{n} {loaded[n]} of {len(pros[n])} games with runes" for n in pros))
+        online("Players of a champion", playing)
+
         def dealt():
             page = ugg_data._get_bytes(builds.LOLALYTICS.format("shaco")).decode("utf-8", "replace")
             return "Shaco's damage: " + ", ".join(f"{v}% {k}" for k, v in builds.read_damage(page).percent().items())

@@ -45,6 +45,10 @@ PRO_FRESH_HOURS, OVERVIEW_FRESH_HOURS, MID_FRESH_HOURS = 12, 24, 24
 DAMAGE_FRESH_HOURS = 14 * 24  # hardly changes from patch to patch
 PERSON_FRESH_HOURS, STREAMERS_FRESH_HOURS, NEW_PEOPLE_HOURS = 2, 7 * 24, 20
 PEOPLE_FILE = "people.json"
+# Who's listed for a champion: the ones who really play it, not everyone who once did
+PLAYS_IT = 5  # known games on it
+PRO_PLAYS_IT = 3  # ... of the latest ~45 pro games on ProBuilds
+FEWEST_GAMES = 3  # with fewer found when their matches are read, there's nothing to go by
 ENOUGH_OWN_GAMES = 5  # a player's latest games on a champion to go by them rather than by MID.GG's summary
 ENOUGH_SAME_STYLE = 8  # pro games with your keystone to leave out the ones with other keystones
 ENOUGH_PRO_GAMES = 15  # with this many, pros count fully (60%, u.gg's players 40%)
@@ -258,8 +262,14 @@ class ProGame:
     runes: list[int] = field(default_factory=list)  # only known for a single player's own games
     shards: list[int] = field(default_factory=list)
     won: bool = False
+    match: str = ""  # "EUW1_8092134999": to look it up on DeepLoL
+
+    def by(self, key: str, name: str) -> bool:
+        """Is it the chosen player's? (The sites don't write every name alike: FEBIVEN, Febiven.)"""
+        return bool(self.player) and self.player.lower() in (name.lower(), key[4:].lower() if key.startswith("pro:") else "")
 
 
+_MATCH = re.compile(r"^#link .*[?&]m=([A-Z]+\d?_\d+)(?:&|$)")
 _AGO = re.compile(r"^(?:an?|\d+)\s*[a-z]+\.?\s+ago$|^just now$", re.I)
 _SERVER = re.compile(r"^[A-Z]{2,4}\d?$")
 _CHAMPION = re.compile(r"^(\d+) League of Legends Champion$", re.I)
@@ -273,9 +283,14 @@ def read_probuilds(page: str, items: Items, runes: Runes | None = None) -> list[
     games: list[ProGame] = []
     champions: list[int] = []
     server = False
+    match = ""  # the link to a game stands before it
     for t in tokens:
+        if m := _MATCH.match(t):
+            match = m[1]
+            continue
         if starts_with.match(t):
-            games.append(ProGame(0, []))
+            games.append(ProGame(0, [], match=match))
+            match = ""
             champions, server = [], False
             continue
         if not games:
@@ -1154,8 +1169,10 @@ class BuildData:
         self.mid: dict[int, MidPage] = {}  # MID.GG's page of a champion
         self.setups: dict[tuple[int, str], list[Setup]] = {}  # (champion, player key) -> their setups
         self.own_games: dict[tuple[int, str], list[ProGame]] = {}  # ... -> their latest games
-        self.nothing: set[tuple[int, str]] = set()  # ... no games on this champion found: not to be suggested
+        self.nothing: set[tuple[int, str]] = set()  # ... no or hardly any games on this champion found: not to be suggested
+        self.few: dict[tuple[int, str], int] = {}  # ... how many they were
         self.looked: dict[tuple[int, str], int] = {}  # ... in how many of their latest matches we looked
+        self.mains: dict[int, list[dict]] = {}  # champion -> the pros and streamers who mainly play it, see deeplol.read_mains
         self.streamers: list[tuple[str, str]] = []  # everyone on MID.GG: (name in the address, name)
         self.tags: dict[str, tuple[str, str]] = {}  # Riot ID in lower case -> (name, "Pro"/"Streamer"), players in your game
         known = live._read(PEOPLE_FILE)
@@ -1268,6 +1285,7 @@ class BuildData:
         """Who plays this champion a lot, for the "build like" menu."""
         if cid in self.champions:
             self._start(f"mid:{cid}", lambda: self._load_mid(cid), group)
+            self._start(f"mains:{cid}", lambda: self._load_mains(cid), group)
 
     def prefetch_people(self) -> None:
         """Everyone you could build like, and a few new faces every day."""
@@ -1298,8 +1316,8 @@ class BuildData:
         return bool(job and job.done())
 
     def players(self, cid: int) -> list[Player]:
-        """Everyone known to have played this champion, most games first. Nobody else: whoever has no games on
-        it isn't suggested."""
+        """The pros and streamers who really play this champion, most games first: who mainly plays it (DeepLoL),
+        has a page about it on MID.GG, or has several of the latest games on ProBuilds. Not everyone who once did."""
         found: dict[str, Player] = {}
 
         def add(key: str, name: str, games: int, status: str) -> None:
@@ -1311,22 +1329,28 @@ class BuildData:
                 games = max(games, found[low].games if low in found else 0)
                 found[low] = Player(key, name, status, person.team if person else "", _servers(person), games)
 
-        for name, n in self.people.playing(cid):
+        mains: Counter[str] = Counter()  # some have several accounts
+        for m in self.mains.get(cid, []):
+            mains[m["name"]] += m["games"]
+        for name, n in mains.items():
             add(f"dl:{name}", name, n, "")
         for name, n in Counter(g.player for g in self.pro.get(cid, []) if g.player).items():
-            if name.lower() not in found:
+            if n >= PRO_PLAYS_IT:
                 add(f"pro:{name}", name, n, "Pro")
+        for name, n in self.people.playing(cid):
+            if n >= PLAYS_IT:
+                add(f"dl:{name}", name, n, "")
         for slug, name, n in self.mid[cid].players if cid in self.mid else []:
             add(f"mid:{slug}", name, n, "Streamer")
         for key, name in {key.lower(): (key, name) for key, name in reversed(self.typed)}.values():  # the same account only once
-            if key.startswith("riot:") and (games := self._typed_games(key, cid)):
+            if key.startswith("riot:") and (games := self._typed_games(key, cid)) >= PLAYS_IT:
                 p = self.people.owner(key)
                 found[key] = Player(key, name, p.status if p else "", p.team if p else "", _server(key), games, "#" + key.rpartition("#")[2])
         return sorted(found.values(), key=lambda p: (-p.games, p.name.lower()))
 
     def not_seen_on(self, cid: int) -> list[Player]:
-        """Known pros and streamers without a known game on this champion: maybe they do play it, but it's only
-        known after looking through their latest matches (see prefetch_person)."""
+        """Known pros and streamers who don't play this champion, as far as it's known: that's only certain after
+        looking through their latest matches (see prefetch_person)."""
         playing = {p.name.lower() for p in self.players(cid)}
         streamers = {name.lower(): (f"mid:{slug}", name) for slug, name in self.streamers}
         out = [Player(streamers.pop(low, (f"dl:{p.name}", ""))[0], p.name, p.status, p.team, _servers(p))
@@ -1340,6 +1364,12 @@ class BuildData:
             return None
         return bool(self.setups.get((cid, key)))
 
+    def hardly_plays(self, cid: int, key: str, name: str) -> str:
+        """Why a player can't be chosen: "Canyon has only 1 game on Darius in the latest 60 matches"."""
+        few, looked = self.few.get((cid, key), 0), self.looked.get((cid, key), 0)
+        return (f"{name} has {f'only {few}' if few else 'no'} game{'s' if few != 1 else ''} on {self.champions[cid]['name']}"
+                + (f" in the latest {looked} matches" if looked else ""))
+
     def advice(self, cid: int, lane: Lane, like: tuple[str, str] = ("", "")) -> Advice | None:
         """The rune page for this champion, like the chosen player (key, name) if there is one."""
         key, name = like
@@ -1351,7 +1381,7 @@ class BuildData:
             ugg = Setup(order, games=o.rune_games, total=o.games, shards=o.shards, source="u.gg")
         games = self.pro.get(cid, [])
         if key.startswith("pro:"):
-            games = [g for g in games if g.player == name] or games
+            games = [g for g in games if g.by(key, name)] or games
         return advise(lane, player=name, player_setups=self.setups.get((cid, key), []),
                       keystones=Counter(g.keystone for g in games if g.keystone), ugg=ugg,
                       ugg_name=f"u.gg's {RANK_LABELS.get(o.rank, '')} players" if o else "", mid=self.mid.get(cid))
@@ -1373,12 +1403,13 @@ class BuildData:
         if theirs:
             core = next((x for x in theirs if x.keystone == s.keystone), theirs[0]).items
         elif key.startswith("pro:"):
-            core = usual_core([g for g in self.pro.get(cid, []) if g.player == name], self.items, s.keystone)
+            core = usual_core([g for g in self.pro.get(cid, []) if g.by(key, name)], self.items, s.keystone)
         elif s.keystone and s.keystone != ugg_keystone and cid in self.mid:  # u.gg's core is for other runes
             core = next((x.items for x in self.mid[cid].setups if x.keystone == s.keystone and x.lane in ("", s.lane.value)), [])
-        pro = [g for g in self.pro.get(cid, []) if not own or g.player != name] + own
+        # their games: from their own matches if they were found (with everything about them), else the ones on ProBuilds
+        pro = [replace(g, player=name) if key and g.by(key, name) else g for g in self.pro.get(cid, []) if not (own and g.by(key, name))] + own
         return suggest(s, self.items, pro, overview, self.live.role_share, core=core,
-                       like=name if theirs or key.startswith("pro:") else "", overview_keystone=ugg_keystone)
+                       like=name if theirs or key and any(g.player == name for g in pro) else "", overview_keystone=ugg_keystone)
 
     # ---- in the background
 
@@ -1447,8 +1478,9 @@ class BuildData:
             return self._site("MID.GG", MID + path.format(name), file, read)
 
     def _load_mid(self, cid: int) -> None:
-        file = f"mid2_{cid}.json"  # what the first version saved as "mid_..." had wrong numbers of games
+        file = f"mid3_{cid}.json"  # earlier versions saved wrong numbers of games ("mid_"), and everyone who once played it ("mid2_")
         self._forget(f"mid_{cid}.json")
+        self._forget(f"mid2_{cid}.json")
         cached = self.live._read(file)
         if not cached or cached[1] >= MID_FRESH_HOURS * 3600 or _misread(p[1] for p in cached[0]["players"]):
             runes, items = self._get_runes(), self._get_items()
@@ -1469,45 +1501,109 @@ class BuildData:
             data = cached[0]
         self.mid[cid] = MidPage([Setup(**s) for s in data["setups"]], [tuple(p) for p in data["players"]])
 
+    def _load_mains(self, cid: int) -> None:
+        file = f"mains_{cid}.json"
+        with self._locks.setdefault(file, threading.Lock()):  # a chosen player may need it at the same moment
+            cached = self.live._read(file)
+            if not cached or cached[1] >= MID_FRESH_HOURS * 3600:
+                try:
+                    cached = (self.deeplol.mains(cid), 0.0)
+                    self.live._write(file, cached[0])
+                    self.people.save()
+                except Exception:  # noqa: BLE001 - the ones from last time are still fine
+                    if not cached:
+                        raise
+            self.mains[cid] = cached[0]
+
     def _load_person(self, cid: int, key: str, name: str) -> None:
         """One player on one champion: their latest matches (DeepLoL), and for streamers MID.GG's summary."""
         runes, items = self._get_runes(), self._get_items()
         slug = key[4:] if key.startswith("mid:") else ""
         usual = self._mid_setups(cid, slug, runes, items) if slug else []
-        if key.startswith("riot:"):
-            accounts = [a for a in [account(key.split(":", 2)[2], key.split(":", 2)[1])] if a]
-        else:
-            accounts = list(dict.fromkeys([*self.people.accounts(name), *(self._mid_accounts(slug) if slug else [])]))
-        found, looked, problem = [], 0, None
-        for acc in accounts[:4]:
-            try:
-                data = self._account(acc, cid)
-            except (NotFound, ValueError):  # renamed, or typed wrong
-                continue
-            except Exception as exc:  # noqa: BLE001
-                problem = exc
-                continue
-            looked += data["looked"]
-            found += [g for g in data["games"] if g["champion"] == cid]
-            for champion in {g["champion"] for g in data["games"]}:
-                self.people.has_games(name, champion, sum(g["champion"] == champion for g in data["games"]))
-        self.people.save()
+        for kind, known, load in (("pro:", self.pro, self._load_pro), ("dl:", self.mains, self._load_mains)):
+            if key.startswith(kind) and cid not in known:  # that's where their matches or accounts are
+                try:
+                    load(cid)
+                except Exception:  # noqa: BLE001 - then without
+                    pass
+        found: dict[str, dict] = {}  # match -> what they did
+        looked, problem = 0, None
+        theirs = [] if key.startswith("riot:") else [g for g in self.pro.get(cid, []) if g.by(key, name)]
+        if ids := [g.match for g in theirs if g.match][:WANTED_GAMES]:  # ProBuilds says which matches they were
+            found, problem = self._matches(cid, ids)
+            looked = len(ids)
+        if len(found) < ENOUGH_OWN_GAMES:
+            for acc, puuid in self._accounts(cid, key, name)[:4]:
+                try:
+                    data = self._account(acc, cid, puuid)
+                except (NotFound, ValueError):  # renamed, or typed wrong
+                    continue
+                except Exception as exc:  # noqa: BLE001
+                    problem = exc
+                    continue
+                looked += data["looked"]
+                found.update({g["id"]: g for g in data["games"] if g["champion"] == cid})
+                for champion, n in Counter(g["champion"] for g in data["games"]).items():
+                    self.people.has_games(name, champion, n)
+                if len(found) >= WANTED_GAMES:
+                    break
+        games = sorted(found.values(), key=lambda g: -g["time"])
         if problem:
             self.failed["DeepLoL"] = f"{type(problem).__name__}: {problem}"
-            if not found and not usual:
+            if not games and not usual:
                 raise problem
-        found.sort(key=lambda g: -g["time"])
-        recent = [g for g in found if g["time"] > self.live.clock() - 120 * 86400]
-        found = (recent if len(recent) >= ENOUGH_OWN_GAMES else found)[:WANTED_GAMES]
-        games = [ProGame(g["versus"], [i for i in g["items"] if i in items.by_id], name, g["runes"][0], g["runes"], g["shards"], g["won"])
-                 for g in found]
+        elif len(games) < FEWEST_GAMES and not usual and not key.startswith("riot:"):
+            self.people.has_only(name, cid, len(games))
+            self.few[cid, key], games = len(games), []
+        self.people.save()
+        recent = [g for g in games if g["time"] > self.live.clock() - 120 * 86400]
+        games = [ProGame(g["versus"], [i for i in g["items"] if i in items.by_id], name, g["runes"][0], g["runes"], g["shards"], g["won"], g["id"])
+                 for g in (recent if len(recent) >= ENOUGH_OWN_GAMES else games)[:WANTED_GAMES]]
         own = setups_from(games, items, runes)
         self.own_games[cid, key], self.looked[cid, key] = games, looked
         self.setups[cid, key] = own if sum(s.games for s in own) >= ENOUGH_OWN_GAMES or not usual else usual
-        if not self.setups[cid, key] and not problem and not key.startswith("pro:"):
+        if not self.setups[cid, key] and not problem and len(theirs) < PRO_PLAYS_IT:
             self.nothing.add((cid, key))
 
-    def _account(self, acc: Account, cid: int) -> dict:
+    def _accounts(self, cid: int, key: str, name: str) -> list[tuple[Account, str]]:
+        """Where to look for a player's matches: [(account, its id on DeepLoL if known)], the most promising first."""
+        if key.startswith("riot:"):
+            acc = account(key.split(":", 2)[2], key.split(":", 2)[1])
+            return [(acc, "")] if acc else []
+        found = [(Account(*m["account"]), m["puuid"]) for m in sorted(self.mains.get(cid, []), key=lambda m: -m["games"]) if m["name"].lower() == name.lower()]
+        if not found:
+            found = self._named_accounts(name)
+        found += [(a, "") for a in [*self.people.accounts(name), *(self._mid_accounts(key[4:]) if key.startswith("mid:") else [])]]
+        first: dict[str, tuple[Account, str]] = {}
+        for acc, puuid in found:
+            first.setdefault(acc.key, (acc, puuid))
+        return list(first.values())
+
+    def _named_accounts(self, name: str) -> list[tuple[Account, str]]:
+        file = f"accounts_{zlib.crc32(name.lower().encode()):08x}.json"
+        cached = self.live._read(file)
+        if not cached or cached[1] >= STREAMERS_FRESH_HOURS * 3600:
+            try:
+                cached = ([[a.platform, a.name, a.tag, puuid] for a, puuid in self.deeplol.accounts(name)], 0.0)
+                self.live._write(file, cached[0])
+            except Exception:  # noqa: BLE001 - then only the ones that are known already
+                pass
+        return [(Account(*a[:3]), a[3]) for a in cached[0]] if cached else []
+
+    def _matches(self, cid: int, ids: list[str]) -> tuple[dict[str, dict], Exception | None]:
+        """What a pro did in these matches from ProBuilds. Every match is downloaded only once."""
+        file = f"pro_matches_{cid}.json"
+        with self._locks.setdefault(file, threading.Lock()):
+            cached = self.live._read(file)
+            known = cached[0] if cached else {}
+            new, problem = self.deeplol.played([i for i in ids if i not in known], cid)
+            if new:
+                on_the_page = {g.match for g in self.pro.get(cid, [])}
+                known = {i: g for i, g in {**known, **new}.items() if i in on_the_page or i in ids}
+                self.live._write(file, known)
+        return {i: known[i] for i in ids if i in known}, problem
+
+    def _account(self, acc: Account, cid: int, puuid: str = "") -> dict:
         """An account's latest games, on all champions: read once, good for every champion."""
         file = _account_file(acc)
         with self._locks.setdefault(file, threading.Lock()):  # two champions asking for the same player: the second one finds it done
@@ -1518,7 +1614,7 @@ class BuildData:
                     or sum(g["champion"] == cid for g in data["games"]) >= WANTED_GAMES):
                 return data
             try:
-                data = self.deeplol.latest(acc, cid, data)
+                data = self.deeplol.latest(acc, cid, data, puuid)
             except Exception:  # noqa: BLE001 - the site is down: the matches from last time are still fine
                 if not data:
                     raise
@@ -1598,6 +1694,10 @@ class BuildData:
             self.people.save()
 
     def _load_pro(self, cid: int) -> None:
+        with self._locks.setdefault(f"pro_{cid}", threading.Lock()):  # a chosen pro may need it at the same moment
+            self._read_pro(cid)
+
+    def _read_pro(self, cid: int) -> None:
         file = f"pro_{cid}.json"
         cached = self.live._read(file)
         items = self._get_items()
@@ -1605,15 +1705,15 @@ class BuildData:
             runes = self._get_runes()
         except Exception:  # noqa: BLE001 - then without keystones
             runes = None
-        if cached and cached[1] < PRO_FRESH_HOURS * 3600 and all(len(g) == 4 for g in cached[0]):
-            self.pro[cid] = [ProGame(*g) for g in cached[0]]
+        if cached and cached[1] < PRO_FRESH_HOURS * 3600 and all(len(g) == 5 for g in cached[0]):
+            self.pro[cid] = _pro_games(cached[0])
             return
 
         def read(page: str) -> list:
             games = read_probuilds(page, items, runes)
             if not games:
                 raise ValueError("no games found on the page")
-            return [[g.versus, g.items, g.player, g.keystone] for g in games]
+            return [[g.versus, g.items, g.player, g.keystone, g.match] for g in games]
         try:
             games = self._site("ProBuilds", PROBUILDS + self.champions[cid]["id"], file, read)
         except Exception:
@@ -1621,7 +1721,7 @@ class BuildData:
                 raise
             games = cached[0]  # older games are still fine
             self.failed.pop("ProBuilds", None)
-        self.pro[cid] = [ProGame(*g) for g in games]
+        self.pro[cid] = _pro_games(games)
 
     def _load_damage(self, cid: int) -> None:
         file, champ = f"damage_{cid}.json", self.champions[cid]
@@ -1728,6 +1828,11 @@ _SERVER_NAMES = {platform: name for name, platform in SERVERS.items()}
 def _misread(names) -> bool:
     """Saved by the first version, which took the picture's description for the name ("Canyon avatar")."""
     return any(name.endswith(" avatar") for name in names)
+
+
+def _pro_games(saved: list[list]) -> list[ProGame]:
+    """Earlier versions didn't save which match it was."""
+    return [ProGame(*g[:4], match=g[4] if len(g) > 4 else "") for g in saved]
 
 
 def _servers(p: Person | None) -> str:

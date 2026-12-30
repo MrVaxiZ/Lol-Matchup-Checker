@@ -24,8 +24,8 @@ class PlayerPicker:
         top.geometry(f"{px(560)}x{px(600)}+{app.root.winfo_rootx() + px(60)}+{app.root.winfo_rooty() + px(90)}")
         tk.Label(top, text=f"Whose runes and builds on {name}?", font=f["h1"], fg=C["text"], bg=C["panel"]).pack(
             anchor="w", padx=px(16), pady=(px(14), px(2)))
-        tk.Label(top, text=f"Everyone here has games on {name}. For anyone else, type a Riot ID like Name#TAG.", font=f["small"],
-                 fg=C["muted"], bg=C["panel"]).pack(anchor="w", padx=px(16))
+        tk.Label(top, text=f"Pros and streamers who play {name} a lot. For anyone else, type Name#TAG.", font=f["small"],
+                 fg=C["muted"], bg=C["panel"], justify="left", wraplength=px(528)).pack(anchor="w", padx=px(16))
         row = tk.Frame(top, bg=C["panel"])
         row.pack(fill="x", padx=px(16), pady=(px(10), px(2)))
         self.note = tk.Label(top, text="", font=f["small"], fg=C["yellow"], bg=C["panel"], anchor="w", justify="left", wraplength=px(528))
@@ -117,7 +117,7 @@ class PlayerPicker:
             return
         name = self.champ["name"]
         if others:
-            self.note.configure(text=f"No games on {name} seen from {others[0].name} so far")
+            self.note.configure(text=f"{others[0].name} doesn't seem to play {name} regularly")
         elif text and not shown and "#" not in text:
             self.note.configure(text="Nobody found: type the full Riot ID, Name#TAG")
         else:
@@ -159,7 +159,7 @@ class PlayerPicker:
                 self.checking = None
                 looked = self.builds.looked.get((cid, p.key), 0)
                 self.note.configure(text="DeepLoL couldn't be read just now, try again in a moment." if "DeepLoL" in self.builds.failed else
-                                    f"{p.name} has no games on {self.champ['name']} in the latest {looked} matches." if looked else
+                                    f"{self.builds.hardly_plays(cid, p.key, p.name)}." if looked else
                                     f"No matches of {p.name} found. Check the name and the server.")
         self.draw()
         self.top.after(250, self.watch)

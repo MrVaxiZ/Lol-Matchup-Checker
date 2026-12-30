@@ -1,5 +1,6 @@
 """Loading in the background never gets stuck, whatever fails, and Refresh always starts over."""
 
+import gc
 import threading
 import time
 
@@ -45,6 +46,7 @@ def slow_sites(tmp_path, items_work=True):
 @pytest.mark.parametrize("pool", [3, 5, 12, 40])
 def test_jobs_waiting_for_the_same_file_dont_block_it(tmp_path, pool, items_work):
     """What froze v2.2.9: every thread waited for the item list, and no thread was left to load it."""
+    gc.collect()  # else the windows of earlier tests may be cleaned up by one of the threads here, which takes them a second each
     data, builds = slow_sites(tmp_path, items_work)
     for cid in IDS[60:65]:
         builds.prefetch_damage(cid)

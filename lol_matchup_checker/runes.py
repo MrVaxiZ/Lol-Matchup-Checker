@@ -104,7 +104,7 @@ def tidy(ids: list[int], runes: Runes) -> list[int] | None:
 @dataclass
 class MidPage:
     setups: list[Setup]
-    players: list[tuple[str, str, int]]  # (name in the address, name, games on this champion)
+    players: list[tuple[str, str, int]]  # (name in the address, name, games on this champion): only who plays it a lot
 
 
 _OF = re.compile(r"([\d,.]+) of ([\d,.]+) games", re.I)
@@ -192,14 +192,18 @@ def read_profiles(page: str) -> list[list[str]]:
 
 def _players(tokens: list[str]) -> list[tuple[str, str, int]]:
     """(name in the address, name, games on this champion). A streamer has several links: one with the picture,
-    one with the name, one with the number."""
+    one with the name, one with the number. The list has everyone who ever played the champion in a video, even once.
+    Who really plays it (about ten games or more) has a page about it, with runes and items: only they count."""
     names: dict[str, str] = {}
     games: dict[str, int] = {}
+    own_page: set[str] = set()
     for n, t in enumerate(tokens):
-        m = re.match(r"^#link (?:https?://(?:www\.)?mid\.gg)?/streamer/([^/?#]+)(?:/(?!vod)[^/?#]+)?$", t)
+        m = re.match(r"^#link (?:https?://(?:www\.)?mid\.gg)?/streamer/([^/?#]+)(/(?!vod)[^/?#]+)?$", t)
         if not m:
             continue
         slug, texts = m[1], []
+        if m[2]:
+            own_page.add(slug)
         for text in tokens[n + 1:n + 8]:
             if text.startswith("#link"):
                 break
@@ -209,7 +213,7 @@ def _players(tokens: list[str]) -> list[tuple[str, str, int]]:
         count = next((g for text in texts if (g := re.search(r"(?:^|\s)(\d[\d,.]*)\s+(?:\D{1,20}\s)?VODs?\b", text, re.I))), None)
         if count:
             games[slug] = max(games.get(slug, 0), _number(count[1]))
-    return sorted(((slug, names.get(slug, slug), n) for slug, n in games.items() if n), key=lambda p: -p[2])
+    return sorted(((slug, names.get(slug, slug), n) for slug, n in games.items() if n and slug in own_page), key=lambda p: -p[2])
 
 
 # ------------------------------------------------------------------ which page to suggest

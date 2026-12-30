@@ -74,10 +74,11 @@ your lane opponent locks in. You don't need to type anything.
 - **Build like one player:** pros build quite differently. Click **Like: all pros** (or **⚙ Options → Runes and items
   like**) and pick a player who plays that champion a lot, say RaiderGO for Darius or Agurin for Elise. You get their runes
   and their first item; their other core items count a lot, but only if they make sense in this game. It's remembered for each champion. A red **S** marks
-  streamers, a blue **P** pros, and only players who have games on that champion are listed. **More players…** shows all of
-  them with team, server and number of games, and takes any Riot ID (`Name#TAG`), also a friend's. Their latest matches
+  streamers, a blue **P** pros. Only those who really play that champion are listed, not everyone who once did: who mainly
+  plays it (DeepLoL), has a page about it on MID.GG, or has at least 3 of the latest ~45 games on ProBuilds. **More players…**
+  shows all of them with team, server and number of games, and takes any Riot ID (`Name#TAG`), also a friend's. Their latest matches
   are read from [DeepLoL](https://www.deeplol.gg): the runes, and the items in the order they bought them.
-  The list of players comes from DeepLoL, [MID.GG](https://mid.gg) and ProBuilds, and grows a little every day.
+  For streamers without recent matches there, it's [MID.GG](https://mid.gg)'s summary of their games.
 - **Playing with a pro or streamer?** Once the game starts, their name and badge are shown under their champion.
 - **What to build, once the game starts:** the screen turns into a build for this game. It starts from what pros build on
   your champion ([ProBuilds.net](https://probuilds.net)) and what players at your rank build (u.gg), and picks what fits

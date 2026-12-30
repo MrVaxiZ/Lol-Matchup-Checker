@@ -1,10 +1,12 @@
 """Pros and streamers, and their latest matches, from DeepLoL.gg.
 
 DeepLoL knows which accounts belong to pros and streamers, and has every match in detail: runes, and the
-items in the order they were bought. Three requests are used, all plain JSON:
+items in the order they were bought. These requests are used, all plain JSON:
     summoner/summoner    a Riot ID -> the account, and whose it is
     match/matches        an account -> its latest matches (only their ids; asking for one champion doesn't work)
     match/match-cached   a match -> all ten players
+    champion/mastery_rank    a champion and a server -> the high-ranked players who mainly play it
+    summoner/strm_pro_info   the name of a pro or streamer -> their accounts
 
 Every match shows more tagged players, so the list of known pros and streamers (`People`) grows by itself.
 """
@@ -23,6 +25,7 @@ SERVERS = {"EUW": "EUW1", "EUNE": "EUN1", "KR": "KR", "NA": "NA1", "TR": "TR1", 
            "OCE": "OC1", "RU": "RU", "VN": "VN2", "TW": "TW2", "SG": "SG2", "ME": "ME1"}
 RIFT_QUEUES = {400, 420, 430, 440, 480, 490, 700}
 WANTED_GAMES = 15  # latest games on the champion
+MAINS_ON = ("KR", "EUW1", "NA1", "BR1", "VN2")  # the servers it has lists of mains for
 MATCHES_AT_ONCE = 20
 PAGES = 3  # look through a player's latest 60 matches, at most
 KEEP_GAMES = 150
@@ -127,6 +130,30 @@ def _kept(bought: list[int], final: list[int]) -> list[int]:
     return [i for i in dict.fromkeys(bought) if i in final] + [i for i in dict.fromkeys(final) if i not in bought]
 
 
+def read_played(raw, champion: int) -> RecentGame | None:
+    """The same for whoever played this champion."""
+    players = [p for p in (raw.get("participants_list") or []) if p.get("champion_id") == champion] if isinstance(raw, dict) else []
+    return read_match(raw, players[0].get("puu_id")) if len(players) == 1 else None
+
+
+def read_mains(raw, platform: str) -> list[dict]:
+    """The pros and streamers among those who mainly play a champion: [{"name", "status", "team", "games", "account", "puuid"}]."""
+    out = []
+    for p in (raw.get("data_list") or []) if isinstance(raw, dict) else []:
+        who = _tag({**p, "pro_team_al": p.get("team_as")}, "pro_streamer", "name")
+        if who and p.get("riot_id_name") and p.get("riot_id_tag_line") and p.get("games"):
+            out.append({"name": who[0], "status": who[1], "team": who[2], "games": int(p["games"]),
+                        "account": [platform, str(p["riot_id_name"]), str(p["riot_id_tag_line"])], "puuid": str(p.get("puu_id") or "")})
+    return out
+
+
+def read_accounts(raw) -> list[tuple[Account, str]]:
+    """The accounts of a pro or streamer, the one played last first: [(account, its id)]."""
+    found = [a for a in (raw.get("account_list") or []) if a.get("riot_id") and a.get("riot_tag") and a.get("platform_id")] if isinstance(raw, dict) else []
+    return [(Account(str(a["platform_id"]), str(a["riot_id"]), str(a["riot_tag"])), str(a.get("puu_id") or ""))
+            for a in sorted(found, key=lambda a: -float(a.get("last_game_date") or 0))]
+
+
 def tagged(raw, platform: str) -> list[tuple[tuple[str, str, str], Account, int]]:
     """The pros and streamers in a match: [((name, status, team), account, champion id)]."""
     out = []
@@ -178,6 +205,14 @@ class People:
                 p.champions[str(champion)] = games
                 self.changed = True
 
+    def has_only(self, name: str, champion: int, games: int) -> None:
+        """All their matches were read: that's how many games they really have on a champion."""
+        with self._lock:
+            p = self.known.get(name.lower())
+            if p and p.champions.get(str(champion), 0) != games:
+                p.champions[str(champion)] = games
+                self.changed = True
+
     def save(self) -> None:
         with self._lock:
             if self.changed:
@@ -220,18 +255,55 @@ class DeepLol:
                          f"&queue_type=ALL&champion_id=0&only_list=1&last_updated_at={int(self.clock())}")
         return [str(m["match_id"]) for m in (raw.get("match_id_list") or []) if isinstance(m, dict) and m.get("match_id")]
 
-    def match(self, match_id: str, platform: str) -> dict:
+    def match(self, match_id: str, platform: str, without: int = 0) -> dict:
+        """without: whoever played this champion isn't noted down (it's known already who that is)."""
         raw = self.fetch(f"{API}/match/match-cached?match_id={quote(match_id)}&platform_id={platform}")
         for who, acc, champion in tagged(raw, platform):
-            self.people.add(who, acc, champion)
+            if champion != without:
+                self.people.add(who, acc, champion)
         return raw
 
-    def latest(self, acc: Account, champion: int, saved: dict | None = None) -> dict:
+    def mains(self, champion: int) -> list[dict]:
+        """See read_mains. From every server that answers; if none does, that's an error."""
+        def ask(platform: str) -> list[dict] | Exception:
+            try:
+                return read_mains(self.fetch(f"{API}/champion/mastery_rank?platform_id={platform}&lane=All&champion_id={champion}&cnt=100"), platform)
+            except Exception as exc:  # noqa: BLE001
+                return exc
+        answers = list(_threads().map(ask, MAINS_ON))
+        if all(isinstance(a, Exception) for a in answers):
+            raise answers[0]
+        found = [m for a in answers if not isinstance(a, Exception) for m in a]
+        for m in found:
+            self.people.add((m["name"], m["status"], m["team"]), Account(*m["account"]))
+        return found
+
+    def accounts(self, name: str) -> list[tuple[Account, str]]:
+        """The accounts of a pro or streamer, by their name (see read_accounts)."""
+        for status in ("pro", "streamer"):
+            if found := read_accounts(self.fetch(f"{API}/summoner/strm_pro_info?name={quote(name)}&status={status}")):
+                return found
+        return []
+
+    def played(self, match_ids: list[str], champion: int) -> tuple[dict[str, dict], Exception | None]:
+        """What whoever was on this champion did in these matches: ({match id: RecentGame as a dict}, what went wrong)."""
+        problem = None
+
+        def ask(match_id: str) -> RecentGame | None:
+            nonlocal problem
+            try:
+                return read_played(self.match(match_id, match_id.partition("_")[0], champion), champion)
+            except Exception as exc:  # noqa: BLE001 - one match less
+                problem = exc
+                return None
+        return {i: vars(g) for i, g in zip(match_ids, _threads().map(ask, match_ids)) if g}, problem
+
+    def latest(self, acc: Account, champion: int, saved: dict | None = None, puuid: str = "") -> dict:
         """The account's latest games, on any champion, until there are enough on `champion`. `saved`: the result of
         the last time, so that every match is downloaded only once.
         {"puuid", "games": [RecentGame as a dict], "other": [ids that don't count], "looked": matches looked at}"""
         saved = saved or {}
-        puuid = saved.get("puuid") or self.summoner(acc)[0]
+        puuid = saved.get("puuid") or puuid or self.summoner(acc)[0]
         games = {g["id"]: g for g in saved.get("games", [])}
         other = set(saved.get("other", []))
         looked = 0

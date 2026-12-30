@@ -929,6 +929,10 @@ class LiveScreen:
         var = menu.chosen = tk.StringVar(menu, value=s.like_for(cid)[0] or everyone)
         players = s.builds.players(cid)
         names = {p.key: p.name for p in players}
+        current, name = s.like_for(cid)
+        if current and current not in names and not current.startswith("riot:"):  # found on another site by now: it's the same player
+            current = next((p.key for p in players if p.name.lower() == name.lower()), current)
+        var.set(current or everyone)
         icons, size = self.app.icons, self.px(16)
 
         def pick() -> None:
@@ -943,10 +947,9 @@ class LiveScreen:
 
         menu.add_radiobutton(label="All pros", variable=var, value=everyone, command=pick)
         menu.add_separator()
-        current, name = s.like_for(cid)
         if current and current not in names:
             add(name + (f"#{current.rpartition('#')[2]}" if current.startswith("riot:") else ""), current, s.status_of(cid))
-        for p in players[:15]:  # only who plays this champion
+        for p in players[:15]:  # only who really plays this champion
             add(f"{p.shown}   ·   {p.games:,} game{'s' if p.games > 1 else ''}", p.key, p.status)
         menu.add_separator()
         menu.add_command(label="More players…", command=lambda: self.pick_player(champ, changed))

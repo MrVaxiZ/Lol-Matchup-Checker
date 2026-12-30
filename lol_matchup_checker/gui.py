@@ -801,7 +801,7 @@ class App:
         line = tk.Frame(bar, bg=C["bg"])
         line.grid(row=0, column=1)
         tk.Label(line, text="☕ ", fg=C["gold"], bg=C["bg"], font=small, padx=0).pack(side="left")
-        tk.Label(line, text="If you enjoy the app and would like to support me, ", fg=C["muted"], bg=C["bg"],
+        tk.Label(line, text="If you enjoy the app and would like to support me ", fg=C["muted"], bg=C["bg"],
                  font=small, padx=0).pack(side="left")
         link = tk.Label(line, text="buy me a coffee", fg=C["gold"], bg=C["bg"], cursor="hand2", padx=0,
                         font=(small[0], small[1], "underline"))

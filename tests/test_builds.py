@@ -234,8 +234,8 @@ def test_mid_gg_streamer():
 def test_mid_gg_champion():
     found = read_mid(mid_page("/champion/Darius"), RUNES, ITEMS)
     assert [(s.lane, s.games) for s in found.setups] == [("top", 52161), ("jungle", 9482)]
-    assert found.players == [("euwxyz", "EUWXYZ", 396), ("raidergo", "RaiderGO", 222), ("broxah", "Broxah", 4),
-                             ("sponge", "Sponge", 1)]  # not the videos, and no "Broxah avatar"
+    # not the videos, no "RaiderGO avatar", and not who has just a few games and no page about it (Broxah: 4, Sponge: 1)
+    assert found.players == [("euwxyz", "EUWXYZ", 396), ("raidergo", "RaiderGO", 222)]
     assert read_mid("<html>Just a moment...</html>", RUNES, ITEMS).setups == []
 
 
@@ -282,7 +282,7 @@ def test_like_raidergo(loaded):
     b, cid = loaded(like)
     who = {p.name: p for p in b.players(cid)}
     assert (who["RaiderGO"].key, who["RaiderGO"].games, who["RaiderGO"].status) == ("mid:raidergo", 222, "Streamer")
-    assert (who["Adam"].key, who["Adam"].status) == ("pro:Adam", "Pro") and who["Broxah"].games == 4
+    assert (who["Adam"].key, who["Adam"].status) == ("pro:Adam", "Pro") and "Broxah" not in who
     advice = b.advice(cid, Lane.TOP, like)
     assert advice.note == "RaiderGO: 195 of 229 games, 58% won" and advice.others[0][0].keystone == CONQUEROR
     for enemies in (TANKS, MAGIC, PHYSICAL):
@@ -350,6 +350,11 @@ def deeplol(tmp_path):
         live.close()
 
 
+def of_players(site) -> list[str]:
+    """The requests about a single player."""
+    return [u for u in site.requests if "mastery_rank" not in u]
+
+
 def loaded_like(b, like, champion="Darius"):
     cid = CHAMP[champion]["key"]
     b.prefetch(cid, like)
@@ -379,7 +384,7 @@ def test_only_new_matches_are_downloaded(deeplol):
     assert len(details) == 15  # his 12 Darius and 3 Kayle games
     site.requests.clear()
     loaded_like(start(now=60), KR)
-    assert not site.requests  # asked a minute ago
+    assert not of_players(site)  # asked a minute ago
     tag, games = site.accounts["KR", "RaiderGO#R1GO"]
     site.accounts["KR", "RaiderGO#R1GO"] = (tag, [games[0]] * 2 + games)  # he played two more
     b = start(now=3 * 3600)
@@ -393,9 +398,9 @@ def test_one_account_is_read_once_for_all_champions(deeplol):
     loaded_like(b, KR)
     site.requests.clear()
     kayle = loaded_like(b, KR, "Kayle")
-    assert not site.requests and len(b.own_games[kayle, KR[0]]) == 3
+    assert not of_players(site) and len(b.own_games[kayle, KR[0]]) == 3
     elise = loaded_like(b, KR, "Elise")
-    assert not site.requests and b.found_games(elise, KR[0]) is False and b.looked[elise, KR[0]] == 15
+    assert not of_players(site) and b.found_games(elise, KR[0]) is False and b.looked[elise, KR[0]] == 15
 
 
 def test_looks_further_back_for_rare_champions(deeplol):
@@ -419,7 +424,7 @@ def test_nobody_without_games_is_suggested(deeplol):
     wait(lambda: len(b.streamers) == 4)
     loaded_like(b, KR)
     wait(lambda: darius in b.mid)
-    assert {p.name for p in b.players(lee)} == {"Oner"}  # seen in RaiderGO's matches
+    assert {p.name for p in b.players(lee)} == {"Oner"}  # seen in 15 of RaiderGO's matches
     oner = b.players(lee)[0]
     assert (oner.key, oner.status, oner.team) == ("dl:Oner", "Pro", "T1") and "KR" in oner.servers and oner.games > 0
     names_ = [p.name for p in b.players(darius)]
@@ -429,6 +434,8 @@ def test_nobody_without_games_is_suggested(deeplol):
     assert all(p.games > 0 for c in CHAMPIONS for p in b.players(c["key"]))
     # looked through his matches, and there's nothing: he's gone from the list even if some site counts a game
     b.people.known["oner"].champions[str(elise)] = 1
+    assert "Oner" not in {p.name for p in b.players(elise)}  # once isn't playing it
+    b.people.known["oner"].champions[str(elise)] = 9
     assert "Oner" in {p.name for p in b.players(elise)}
     loaded_like(b, ("dl:Oner", "Oner"), "Elise")
     assert "Oner" not in {p.name for p in b.players(elise)}
@@ -442,7 +449,7 @@ def test_names_saved_wrong_are_read_again(deeplol):
     cid = loaded_like(b, like)
     wait(lambda: b.streamers and cid in b.mid)
     assert ("euwxyz", "EUWXYZ") in b.streamers
-    for file in ("streamers.json", f"mid2_{cid}.json"):  # what the first version saved
+    for file in ("streamers.json", f"mid3_{cid}.json"):  # what the first version saved
         path = b.live.dir / file
         text = path.read_text(encoding="utf-8")
         assert "EUWXYZ" in text
@@ -452,7 +459,7 @@ def test_names_saved_wrong_are_read_again(deeplol):
     loaded_like(again, like)
     wait(lambda: again.streamers and cid in again.mid)
     shown = {name for _slug, name in again.streamers} | {p.name for p in again.players(cid)}
-    assert {"EUWXYZ", "Sponge"} <= shown and not any("avatar" in name for name in shown)
+    assert {"EUWXYZ", "RaiderGO"} <= shown and not any("avatar" in name for name in shown)
 
 
 def test_only_the_right_account_gets_the_badge():
@@ -882,7 +889,7 @@ def test_numbers_of_games_on_the_real_page():
     """MID.GG's page of Jarvan IV: the first version took "34,268 ranked games" for a streamer's."""
     page_ = (Path(__file__).parent / "fixtures" / "mid_jarvan.html").read_text(encoding="utf-8")
     assert read_mid(page_, RUNES, ITEMS).players == [("agurin", "agurin", 188), ("clid", "Clid", 76), ("gryffinn", "Gryffinn", 23),
-                                                      ("jankos", "Jankos", 21), ("lol_nemesis", "lol_nemesis", 7)]
+                                                      ("jankos", "Jankos", 21)]  # lol_nemesis has 7 games, but no page
 
 
 def test_the_same_account_only_once(loaded):
@@ -890,3 +897,135 @@ def test_the_same_account_only_once(loaded):
     b.typed = [["riot:EUW1:Some One#EUW", "Some One"], ["riot:EUW1:some one#euw", "some one"]]
     b._typed_games = lambda key, champion: 16
     assert [p.shown for p in b.players(cid) if p.key.startswith("riot:")] == ["Some One#EUW"]
+
+
+# ------------------------------------------------------------------ who's listed for a champion, and loading them
+
+SURGE_PAGE = ["Stormraider's Surge", "Nimbus Cloak", "Celerity", "Gathering Storm", "Triumph", "Legend: Alacrity"]
+
+
+def test_real_answers_of_deeplol():
+    from lol_matchup_checker import deeplol
+    from fake_builds import DEEPLOL_RAW
+
+    mains = deeplol.read_mains(DEEPLOL_RAW["mastery_rank"], "EUW1")
+    assert [(m["name"], m["status"], m["games"]) for m in mains] == [
+        ("XYZ", "Pro", 23), ("XYZ", "Pro", 64), ("BallistoLoL", "Streamer", 27), ("Fristi", "Pro", 8)]  # not the one who's neither
+    assert mains[1]["account"] == ["EUW1", "XYZ", "NR002"] and mains[1]["puuid"] == "AtNr"
+    adam = deeplol.read_played(DEEPLOL_RAW["match"], 122)
+    assert adam.versus == 79 and adam.won and tidy(adam.runes, RUNES) and adam.runes[0] == SURGE
+    assert [ITEMS.by_id[i].name for i in adam.items if i in ITEMS.by_id and ITEMS.by_id[i].finished] == [
+        "Mercury's Treads", "Trinity Force", "Sterak's Gage", "Spear of Shojin"]  # as he bought them
+    assert deeplol.read_played(DEEPLOL_RAW["no_such_match"], 122) is None and deeplol.read_played(DEEPLOL_RAW["match"], 1) is None
+    assert [a.riot_id for a, _id in deeplol.read_accounts(DEEPLOL_RAW["strm_pro_info"])][:1] == ["zeus#ili"]  # played last
+    assert len(deeplol.read_accounts(DEEPLOL_RAW["strm_pro_info"])) == 3 and deeplol.read_accounts(DEEPLOL_RAW["nobody"]) == []
+    for junk in (None, [], {}, {"data_list": None}, {"data_list": [{}]}, {"account_list": [{}]}, {"participants_list": None}):
+        assert deeplol.read_mains(junk, "KR") == [] and deeplol.read_accounts(junk) == [] and deeplol.read_played(junk, 122) is None
+
+
+def test_which_match_it_was_is_read_from_probuilds():
+    games = read_probuilds(page("https://probuilds.net/champions/details/Darius").decode(), ITEMS, RUNES)
+    assert [g.match for g in games[:3]] == ["KR_122000", "KR_122001", "KR_122002"] and len({g.match for g in games}) == len(games)
+    # the start of a game on the real page
+    real = ('<a href="/match?m=EUW1_8092134999&amp;p=604&amp;c=122" class="match-link"><div><span class="time-ago">11h ago</span><span> 31:02 </span></div>'
+            '<div><img src="null"><span>EUW</span></div><div><span class="player-name">CeoChaos</span></div><img alt="122 League of Legends Champion">'
+            '<span>vs</span><img alt="875 League of Legends Champion"><img src="https://x/item/3142.webp" alt=""></a>')
+    first, = read_probuilds(real, ITEMS, RUNES)
+    assert (first.match, first.player, first.versus, first.items) == ("EUW1_8092134999", "CeoChaos", 875, [3142])
+
+
+def test_only_who_really_plays_it(deeplol):
+    site, start = deeplol
+    site.main["EUW1", "Darius"] = [("xyz#nr001", "XYZ", "pro", 23), ("XYZ#NR002", "XYZ", "pro", 64), ("Aitch#Are", "", "", 83)]
+    site.main["KR", "Darius"] = [("ri us#KR1", "Rius", "Streamer", 55)]
+    b = start()
+    b.people.add(("Canyon", "Pro", "GEN"), Account("KR", "JUGKING", "kr"), CHAMP["Darius"]["key"])  # seen on Darius once
+    cid = loaded_like(b, ("", ""))
+    wait(lambda: cid in b.mid and cid in b.mains)
+    shown = {p.name: p for p in b.players(cid)}
+    assert (shown["XYZ"].games, shown["XYZ"].status, shown["XYZ"].key) == (87, "Pro", "dl:XYZ")  # both of his accounts
+    assert shown["Rius"].games == 55 and {"EUWXYZ", "RaiderGO", "Adam"} <= shown.keys()
+    assert not {"Canyon", "Broxah", "Sponge", ""} & shown.keys() and not [n for n in shown if n.startswith("Player ")]  # once on ProBuilds
+    assert "Canyon" in {p.name for p in b.not_seen_on(cid)}  # can still be looked up
+    site.down = True  # started again the next day, without a connection
+    again = start(now=30 * 3600)
+    loaded_like(again, ("", ""))
+    wait(lambda: cid in again.mains)
+    assert "XYZ" in {p.name for p in again.players(cid)}
+
+
+def test_everyone_who_is_listed_can_be_loaded(deeplol):
+    """That's what the list is for: a rune page and items for whoever you choose."""
+    site, start = deeplol
+    surge, bruiser = [RUNE[x] for x in SURGE_PAGE], ["Doran's Shield", "Boots", "Stridebreaker", "Plated Steelcaps", "Sterak's Gage"]
+    site.main["EUW1", "Darius"] = [("XYZ#NR002", "XYZ", "pro", 64)]
+    site.add("EUW1", "XYZ#NR002", ("XYZ", "Pro", "-"), [("Darius", surge, bruiser)] * 18)
+    theirs = [g for g in read_probuilds(page("https://probuilds.net/champions/details/Darius").decode(), ITEMS, RUNES) if g.player == "Adam"]
+    site.pro_matches = {g.match: (" Nothing much#EUW", "Darius", surge, bruiser) for g in theirs}
+    b = start()
+    cid = loaded_like(b, ("", ""))
+    wait(lambda: cid in b.mid and cid in b.mains)
+    listed = b.players(cid)
+    assert {"XYZ", "Adam", "RaiderGO", "EUWXYZ"} <= {p.name for p in listed}
+    for p in listed:
+        if p.name == "EUWXYZ":
+            continue  # (the stand-in has no page about him)
+        like = (p.key, p.name)
+        loaded_like(b, like)
+        assert b.setups[cid, p.key] and b.found_games(cid, p.key) and (cid, p.key) not in b.nothing, p.name
+        assert b.advice(cid, Lane.TOP, like).note.startswith(p.name + ":") and b.suggest(game(), like).like == p.name
+    adam = b.own_games[cid, "pro:Adam"]
+    assert len(adam) == min(15, len(theirs)) and adam[0].runes == surge  # full pages, not only the keystone ProBuilds shows
+    assert "adam" not in b.people.known or not b.people.known["adam"].accounts  # DeepLoL has no idea whose account that is
+    site.requests.clear()
+    later = start(now=60)
+    loaded_like(later, ("pro:Adam", "Adam"))
+    assert len(later.own_games[cid, "pro:Adam"]) == len(adam) and not of_players(site)  # every match is downloaded only once
+
+
+def test_a_pro_whose_matches_cant_be_found(deeplol):
+    """DeepLoL doesn't have them: then it's what ProBuilds shows, their items and their keystone."""
+    _site, start = deeplol
+    b = start()
+    cid = loaded_like(b, ("pro:Adam", "Adam"))
+    b1 = b.suggest(game(CONQUEROR), ("pro:Adam", "Adam"))
+    assert not b.setups[cid, "pro:Adam"] and b1.like == "Adam" and names(b1)[0] == "Trinity Force" and not b.failed
+    assert "Adam" in {p.name for p in b.players(cid)}
+
+
+def test_names_are_written_differently(deeplol):
+    """ProBuilds says FEBIVEN, DeepLoL Febiven: it's the same player, and his games are his."""
+    _site, start = deeplol
+    b = start()
+    b.people.add(("ADAM", "Pro", "ZYB"), Account("EUW1", "x", "y"))
+    cid = loaded_like(b, ("", ""))
+    adam = next(p for p in b.players(cid) if p.name == "ADAM")
+    loaded_like(b, (adam.key, adam.name))
+    b1 = b.suggest(game(CONQUEROR), (adam.key, adam.name))
+    assert adam.key == "pro:Adam" and b1.like == "ADAM" and names(b1)[0] == "Trinity Force"
+
+
+def test_accounts_are_found_by_the_name(deeplol):
+    """Nobody has seen Canyon's account before: DeepLoL knows it by his name."""
+    site, start = deeplol
+    b = start()
+    b.people.add(("Canyon", "Pro", "GEN"), Account("KR", "renamed long ago", "kr"))
+    cid = loaded_like(b, ("dl:Canyon", "Canyon"))
+    assert len(b.own_games[cid, "dl:Canyon"]) == 6 and any("strm_pro_info" in u for u in site.requests)
+
+
+def test_hardly_any_games_is_said(deeplol):
+    site, start = deeplol
+    tag, games = site.accounts["KR", "JUGKING#kr"]
+    elise = ("Elise", *games[0][1:])
+    site.accounts["KR", "JUGKING#kr"] = (tag, [games[0]] * 2 + [elise] * 10)
+    b = start()
+    like = ("dl:Canyon", "Canyon")
+    b.people.has_games("Canyon", CHAMP["Darius"]["key"], 9)
+    cid = loaded_like(b, like)
+    assert b.found_games(cid, like[0]) is False and (cid, like[0]) in b.nothing
+    assert b.hardly_plays(cid, *like) == "Canyon has only 2 games on Darius in the latest 12 matches"
+    b1, everyone = b.suggest(game(CONQUEROR), like), b.suggest(game(CONQUEROR))
+    assert b1.like == "" and names(b1) == names(everyone)
+    again = start(now=60)  # and that's remembered
+    assert again.people.known["canyon"].champions[str(cid)] == 2

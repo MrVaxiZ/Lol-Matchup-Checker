@@ -70,10 +70,8 @@ class CardView:
         key, name = s.like_for(cid)
         lines = [f"{site} couldn't be read just now, so its numbers are missing." for site in sorted(s.builds.failed)]
         if key and s.builds.ready(cid, key) and not s.builds.setups.get((cid, key)) and not (
-                key.startswith("pro:") and any(g.player == name for g in s.builds.pro.get(cid, []))):
-            looked = s.builds.looked.get((cid, key), 0)
-            lines.append(f"{name} has no games on {champ['name']}" + (f" in the latest {looked} matches" if looked else "")
-                         + ": showing all pros.")
+                any(g.by(key, name) for g in s.builds.pro.get(cid, []))):
+            lines.append(f"{s.builds.hardly_plays(cid, key, name)}: showing all pros.")
         return lines
 
     def failures(self, box, champ: dict) -> None:

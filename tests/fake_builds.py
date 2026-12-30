@@ -73,7 +73,7 @@ def probuilds_page(name: str, games: int = 45, styles: bool = False) -> str:
             f'{i.replace("&", "&amp;")}</b><p>{ITEMS_RAW["data"][str(ITEM[i])]["description"]}</p></div></li>' for i in items)
         foe = CHAMP[rnd.choice(foes)]["key"]
         rows.append(
-            f'<a href="/guide/show/KR/{n}"><div>{ago}</div><div>{rnd.randint(18, 40)}:12</div><div>KR</div><div>{player or f"Player {n}"}</div>'
+            f'<a href="/match?m=KR_{CHAMP[name]["key"]}{n:03}&amp;p=604&amp;c={CHAMP[name]["key"]}" class="match-link"><div>{ago}</div><div>{rnd.randint(18, 40)}:12</div><div>KR</div><div>{player or f"Player {n}"}</div>'
             f'<img alt="{CHAMP[name]["key"]} League of Legends Champion"><span>vs</span>'
             f'<img alt="{foe} League of Legends Champion"><div>5 / 2 / 9</div><div>{keystone}</div><p>Gain stacks.</p><ul>{cells}</ul></a>')
     return ("<html><head><title>ProBuilds</title><script>var x = '1h ago';</script></head><body><h2>Common Items</h2>"
@@ -237,11 +237,17 @@ def mid_page(path: str) -> str:
             + f'<div>Victory vs Fiora <a href="/streamer/raidergo/vod/296">Watch game</a></div><a href="/champion/{champ}/vs/Garen">Garen</a></body></html>')
 
 
+DEEPLOL_RAW = json.loads((FIXTURES / "deeplol.json").read_text(encoding="utf-8"))  # real answers, shortened
+NO_SUCH_MATCH = DEEPLOL_RAW["no_such_match"]
+
+
 class FakeDeepLol:
     """DeepLoL's data service. accounts: (server, Riot ID) -> (tag or None, [(champion, keystone page, items bought)] newest first)."""
 
     def __init__(self, now: float = 1_798_000_000.0):
         self.now, self.accounts, self.requests, self.down = now, {}, [], False
+        self.main: dict[tuple[str, str], list[tuple]] = {}  # (server, champion) -> [(Riot ID, name, "pro"/"Streamer", games)]
+        self.pro_matches: dict[str, tuple] = {}  # a match on ProBuilds -> (Riot ID, champion, keystone page, items bought)
         surge = [RUNE[r] for r in SURGE]
         conqueror = [RUNE[r] for r in ("Conqueror", "Triumph", "Legend: Alacrity", "Last Stand", "Nimbus Cloak", "Celerity")]
         lethality = ["Doran's Blade", "Boots", "Youmuu's Ghostblade", "Boots of Swiftness", "Death's Dance", "Dead Man's Plate"]
@@ -252,6 +258,11 @@ class FakeDeepLol:
 
     def add(self, server, riot_id, tag, games) -> None:
         self.accounts[server, riot_id] = (tag, games)
+
+    def _played(self, riot_id: str, number: int) -> tuple:
+        tag, games = next(x for (_server, rid), x in self.accounts.items() if rid == riot_id)
+        n = len(games) - number
+        return (tag, n, *games[n])
 
     def __call__(self, url: str):
         self.requests.append(url)
@@ -273,10 +284,24 @@ class FakeDeepLol:
             ids = ids[int(q["offset"]):int(q["offset"]) + int(q["count"])]
             return {"match_id_list": [{"match_id": f"{riot_id}_{len(games) - n}", "match_creation_time": int(self.now - 3600 * n)} for n in ids],
                     "match_json_list": []}
-        riot_id, number = q["match_id"].rsplit("_", 1)
-        (server, _), (tag, games) = next(x for x in self.accounts.items() if x[0][1] == riot_id)
-        n = len(games) - int(number)
-        champion, page_, bought = games[n]
+        if what == "/champion/mastery_rank":
+            name = next((c["name"] for c in CHAMPIONS if c["key"] == int(q["champion_id"])), "")
+            return {"data_list": [{"champion_id": int(q["champion_id"]), "riot_id_name": rid.split("#")[0], "riot_id_tag_line": rid.split("#")[1],
+                                   "pro_streamer": status, "name": who, "team_as": "", "lane": "Top", "play_rate": .8, "games": games,
+                                   "puu_id": f"puu-{rid.split('#')[0]}"} for rid, who, status, games in self.main.get((q["platform_id"], name), [])]}
+        if what == "/summoner/strm_pro_info":
+            mine = [(server, *rid.split("#")) for (server, rid), (tag, _g) in self.accounts.items()
+                    if tag and tag[0].lower() == q["name"].lower() and tag[1].lower() == q["status"]]
+            return {"name": q["name"] if mine else "", "account_list": [
+                {"riot_id": n, "riot_tag": t, "platform_id": s, "last_game_date": self.now, "puu_id": f"puu-{n}"} for s, n, t in mine]}
+        if q["match_id"] in self.pro_matches:
+            riot_id, champion, page_, bought = self.pro_matches[q["match_id"]]
+            tag, n = None, 1
+        elif q["match_id"].split("_")[0] in ("KR", "EUW1") and "#" not in q["match_id"]:
+            return NO_SUCH_MATCH
+        else:
+            riot_id, number = q["match_id"].rsplit("_", 1)
+            tag, n, champion, page_, bought = self._played(riot_id, int(number))
 
         def player(side, position, champ, who, account_name, tag_line, items=(), runes=page_):
             ids = [ITEM[i] for i in items]

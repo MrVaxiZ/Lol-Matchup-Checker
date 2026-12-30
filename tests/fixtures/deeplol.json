@@ -1,0 +1,304 @@
+{
+ "match": {
+  "match_basic_dict": {
+   "creation_timestamp": 1798496490.774,
+   "game_duration": 1486,
+   "game_version": "16.24",
+   "is_remake": false,
+   "map_id": 11,
+   "match_id": "EUW1_8090807667",
+   "queue_id": 420,
+   "region": "EUW1"
+  },
+  "participants_list": [
+   {
+    "puu_id": "XTLu1EUc",
+    "champion_id": 79,
+    "side": "BLUE",
+    "position": "Top",
+    "is_win": false,
+    "riot_id_name": "Empyros",
+    "riot_id_tag_line": "GRE",
+    "pro_streamer_name": "Empyros",
+    "pro_streamer_status": "pro",
+    "pro_team_al": "VLR",
+    "rune_detail_dict": {},
+    "final_item_dict": {},
+    "item_seq_list": []
+   },
+   {
+    "puu_id": "KcYixTXK",
+    "champion_id": 122,
+    "side": "RED",
+    "position": "Top",
+    "is_win": true,
+    "riot_id_name": " Nothing much",
+    "riot_id_tag_line": "EUW",
+    "pro_streamer_name": "Adam",
+    "pro_streamer_status": "pro",
+    "pro_team_al": "ZYB",
+    "rune_detail_dict": {
+     "perk_0": 8230,
+     "perk_1": 8275,
+     "perk_2": 8234,
+     "perk_3": 8237,
+     "perk_4": 9111,
+     "perk_5": 9104,
+     "perk_primary_style": 8200,
+     "perk_sub_style": 8000,
+     "stat_perk_0": 5011,
+     "stat_perk_1": 5008,
+     "stat_perk_2": 5005
+    },
+    "final_item_dict": {
+     "item_0": 3053,
+     "item_1": 3078,
+     "item_2": 3111,
+     "item_3": 1054,
+     "item_4": 3161,
+     "item_5": 0,
+     "item_6": 3340,
+     "mythic": 0,
+     "quest_item": 1220
+    },
+    "item_seq_list": [
+     {
+      "minute": 1,
+      "item_id": 1054,
+      "type": "ITEM_PURCHASED"
+     },
+     {
+      "minute": 1,
+      "item_id": 2003,
+      "type": "ITEM_PURCHASED"
+     },
+     {
+      "minute": 4,
+      "item_id": 1001,
+      "type": "ITEM_PURCHASED"
+     },
+     {
+      "minute": 4,
+      "item_id": 1033,
+      "type": "ITEM_PURCHASED"
+     },
+     {
+      "minute": 5,
+      "item_id": 3111,
+      "type": "ITEM_PURCHASED"
+     },
+     {
+      "minute": 8,
+      "item_id": 3044,
+      "type": "ITEM_PURCHASED"
+     },
+     {
+      "minute": 8,
+      "item_id": 2031,
+      "type": "ITEM_PURCHASED"
+     },
+     {
+      "minute": 11,
+      "item_id": 3057,
+      "type": "ITEM_PURCHASED"
+     },
+     {
+      "minute": 11,
+      "item_id": 1042,
+      "type": "ITEM_PURCHASED"
+     },
+     {
+      "minute": 14,
+      "item_id": 3078,
+      "type": "ITEM_PURCHASED"
+     },
+     {
+      "minute": 14,
+      "item_id": 1028,
+      "type": "ITEM_PURCHASED"
+     },
+     {
+      "minute": 16,
+      "item_id": 2031,
+      "type": "ITEM_SOLD"
+     },
+     {
+      "minute": 16,
+      "item_id": 2021,
+      "type": "ITEM_PURCHASED"
+     },
+     {
+      "minute": 22,
+      "item_id": 3053,
+      "type": "ITEM_PURCHASED"
+     },
+     {
+      "minute": 24,
+      "item_id": 3161,
+      "type": "ITEM_PURCHASED"
+     }
+    ]
+   }
+  ]
+ },
+ "no_such_match": {
+  "match_basic_dict": {
+   "puu_id_list": [],
+   "match_id": "",
+   "region": "",
+   "queue_id": 0,
+   "creation_timestamp": 0,
+   "is_remake": false,
+   "map_id": 0
+  },
+  "participants_list": []
+ },
+ "mastery_rank": {
+  "data_list": [
+   {
+    "rank": 1,
+    "platform_id": "EUW1",
+    "tier": "MASTER",
+    "champion_id": 122,
+    "summoner_name": "",
+    "riot_id_name": "Aitch",
+    "riot_id_tag_line": "Are",
+    "pro_streamer": "",
+    "name": "",
+    "team_as": "",
+    "lane": "Top",
+    "rune": 8230,
+    "sub_rune": 9111,
+    "item": 3142,
+    "play_rate": 0.883,
+    "games": 83,
+    "win_rate": 0.6,
+    "url_name": "-",
+    "puu_id": "kjlO"
+   },
+   {
+    "rank": 2,
+    "platform_id": "EUW1",
+    "tier": "MASTER",
+    "champion_id": 122,
+    "summoner_name": "",
+    "riot_id_name": "xyz",
+    "riot_id_tag_line": "nr001",
+    "pro_streamer": "pro",
+    "name": "XYZ",
+    "team_as": "",
+    "lane": "Top",
+    "rune": 8230,
+    "sub_rune": 9111,
+    "item": 3142,
+    "play_rate": 0.793,
+    "games": 23,
+    "win_rate": 0.6,
+    "url_name": "-",
+    "puu_id": "GCG2"
+   },
+   {
+    "rank": 4,
+    "platform_id": "EUW1",
+    "tier": "MASTER",
+    "champion_id": 122,
+    "summoner_name": "",
+    "riot_id_name": "XYZ",
+    "riot_id_tag_line": "NR002",
+    "pro_streamer": "pro",
+    "name": "XYZ",
+    "team_as": "",
+    "lane": "Top",
+    "rune": 8230,
+    "sub_rune": 9111,
+    "item": 3142,
+    "play_rate": 0.889,
+    "games": 64,
+    "win_rate": 0.6,
+    "url_name": "-",
+    "puu_id": "AtNr"
+   },
+   {
+    "rank": 6,
+    "platform_id": "EUW1",
+    "tier": "MASTER",
+    "champion_id": 122,
+    "summoner_name": "",
+    "riot_id_name": "ballisto",
+    "riot_id_tag_line": "top",
+    "pro_streamer": "Streamer",
+    "name": "BallistoLoL",
+    "team_as": "",
+    "lane": "Top",
+    "rune": 8230,
+    "sub_rune": 9111,
+    "item": 3142,
+    "play_rate": 0.9,
+    "games": 27,
+    "win_rate": 0.6,
+    "url_name": "-",
+    "puu_id": "MPNK"
+   },
+   {
+    "rank": 32,
+    "platform_id": "EUW1",
+    "tier": "MASTER",
+    "champion_id": 122,
+    "summoner_name": "",
+    "riot_id_name": "Paardje",
+    "riot_id_tag_line": "0001",
+    "pro_streamer": "pro",
+    "name": "Fristi",
+    "team_as": "",
+    "lane": "Top",
+    "rune": 8230,
+    "sub_rune": 9111,
+    "item": 3142,
+    "play_rate": 0.615,
+    "games": 8,
+    "win_rate": 0.6,
+    "url_name": "-",
+    "puu_id": "ublD"
+   }
+  ]
+ },
+ "strm_pro_info": {
+  "status": "pro",
+  "name": "Zeus",
+  "name_en": "-",
+  "championship_name": "Zeus",
+  "position": "Top",
+  "team": "T1",
+  "team_al": "T1",
+  "nation": "KR",
+  "account_list": [
+   {
+    "riot_id": "zeus",
+    "riot_tag": "ili",
+    "platform_id": "KR",
+    "last_game_date": 1797571993,
+    "puu_id": "MHpi"
+   },
+   {
+    "riot_id": "austin",
+    "riot_tag": "lll",
+    "platform_id": "NA1",
+    "last_game_date": 1793502079,
+    "puu_id": "5h7P"
+   },
+   {
+    "riot_id": "배달음식",
+    "riot_tag": "kr1",
+    "platform_id": "KR",
+    "last_game_date": 1797236759,
+    "puu_id": "deGr"
+   }
+  ]
+ },
+ "nobody": {
+  "status": "",
+  "name": "",
+  "name_en": "",
+  "account_list": []
+ }
+}
