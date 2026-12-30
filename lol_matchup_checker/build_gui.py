@@ -5,11 +5,12 @@ from __future__ import annotations
 import tkinter as tk
 from collections import Counter
 
-from .builds import HIDDEN_TRUE, Build, Item, Mix, Situation, Source, Teams, ability_name, champion_of, icon_name, labels
+from .builds import HIDDEN_TRUE, Ability, Build, Item, Mix, Situation, Source, Teams, ability_name, champion_of, icon_name, labels
 from .data import Lane
 from .gui import C, Popup, champion_slug
 from .live import SPELL_NAMES
 from .sheet import Button, Drawing, Frame, Label, Node, paints
+from .spells import Skills
 from .tips import cuts_healing
 
 DAMAGE = {"AD": ("#ee8a5c", "#c1602f"), "AP": ("#7ea8f8", "#3f6fc4"), "TD": ("#f0f2f5", "#d5dae1"),  # text, bar
@@ -37,7 +38,8 @@ class CardView:
         return photo
 
     def _label(self, parent, text, font="body", fg="text", **kw) -> Node:
-        return Label(parent, text=text, font=self.f[font], fg=C[fg], bg=parent.cget("bg"), **kw)
+        """(Text that doesn't fit is cut off at its end: "57%" must never look like "7%".)"""
+        return Label(parent, text=text, font=self.f[font], fg=C[fg], bg=parent.cget("bg"), **{"anchor": "w", **kw})
 
     def _line(self, parent, **pack) -> Node:
         line = Frame(parent, bg=parent.cget("bg"))
@@ -70,6 +72,24 @@ class CardView:
         for text in lines:
             self._label(box, text, "small", "yellow").pack(side="bottom", anchor="w", padx=self.px(14), pady=self.px(4))
 
+    # ---- your champion's skills
+
+    def _ability(self, champ: dict, key: str) -> Ability | None:
+        return next((a for a in self.s.builds.abilities.get(champ["key"], ()) if a.key == key), None)
+
+    def abilities_loaded(self, champ: dict) -> tuple[bool, ...]:
+        """Which of their pictures are there. Gets the others."""
+        out = []
+        for ability in filter(None, (self._ability(champ, k) for k in "QWER")):
+            out.append(champion_slug(ability_name(ability)) in self.app.icons.raw)
+            if not out[-1]:
+                self.s.builds.ability_icon(ability, self.send_icon)
+        return tuple(out)
+
+    def ability_picture(self, champ: dict, key: str, size: int):
+        ability = self._ability(champ, key)
+        return self.app.icons.get(ability_name(ability), self.px(size)) if ability else None
+
 
 class BuildView(CardView):
     """Draws into the live screen's team strip and its two cards."""
@@ -90,7 +110,7 @@ class BuildView(CardView):
         shown = [r.item for r in state.rows] + state.start + state.buy_now
         b = state.behind
         return base + (b and (b.champ["name"], b.gold, b.levels, tuple(i.id for i in state.usual)), tuple((r.item.id, r.owned, *r.why) for r in state.rows), state.missing_gold, state.pro_games, state.keystone, state.like,
-                       tuple(i.id for i in state.start + state.buy_now), str(state.teams), str(state.advice), str(state.watch), state.some_boots, self._may_have_boots(state, situation), state.left_out and (state.left_out[0].id, state.left_out[1]), tuple(f.champ["key"] in s.builds.abilities for f in situation.enemies),
+                       tuple(i.id for i in state.start + state.buy_now), str(state.teams), str(state.advice), str(state.watch), state.some_boots, str(state.skills), self.abilities_loaded(situation.me.champ) if state.skills else (), self._may_have_boots(state, situation), state.left_out and (state.left_out[0].id, state.left_out[1]), tuple(f.champ["key"] in s.builds.abilities for f in situation.enemies),
                        tuple(bool(self.item_picture(i, 32)) for i in shown))
 
     @staticmethod
@@ -187,6 +207,8 @@ class BuildView(CardView):
             self.screen.ask(box, "Safer items, as you're behind.", self.screen.keep_behind)
         elif state.advice + state.watch and not s.advice_asked:
             self.screen.ask(box, "This is advice for this game.", self.screen.keep_advice)
+        if state.skills and self.screen.room <= 12:  # a small window: first, so there's always room for it
+            self._skills(box, state.skills, situation.me.champ, side="bottom", fill="x")
         if state.behind:
             self._behind(box, state)
         self._advice(box, state.advice[:(2 if self.screen.room > 12 else 1) - bool(state.behind)])
@@ -195,6 +217,23 @@ class BuildView(CardView):
         if state.left_out:
             self._left_out(box, state)
         self._then(box, state, situation)
+        if state.skills and self.screen.room > 12:
+            self._skills(box, state.skills, situation.me.champ)
+
+    def _skills(self, box, skills: Skills, champ: dict, **where) -> None:
+        """Which skill to max first: one line, for when you level up."""
+        px = self.px
+        line = self._line(box, padx=px(14), pady=(px(2), px(8)), **where)
+        self._label(line, "Max", "small", "gold").pack(side="left", padx=(0, px(8)))
+        for n, key in enumerate(skills.order):
+            if n:
+                self._label(line, "›", "small", "muted").pack(side="left", padx=px(6))
+            photo = self.ability_picture(champ, key, 22)
+            if photo:
+                Label(line, image=photo, bg=C["panel"], bd=0).pack(side="left", padx=(0, px(4)))
+            self._label(line, key, "cell").pack(side="left")
+        if skills.start:
+            self._label(line, f"start with {', '.join(skills.start)}", "small", "muted").pack(side="left", padx=px(14))
 
     def _advice(self, box, tips: list) -> None:
         px, roomy = self.px, self.screen.room > 12

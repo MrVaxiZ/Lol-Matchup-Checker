@@ -380,7 +380,7 @@ def test_options_window(app):
     window = OptionsWindow(app)
     app.root.update()
     switches = [w for w in everything(window.top) if isinstance(w, Switch)]
-    assert len(switches) == 13 and [c["name"] for c, _b in window.likes] == s.pool(s.lane()[0])
+    assert len(switches) == 14 and [c["name"] for c, _b in window.likes] == s.pool(s.lane()[0])
     switches[0].event_generate("<Button-1>")
     app.root.update()
     assert not s.ban_tips.get() and s.ban_asked and app.settings.data["live"]["ban_tips"] is False  # saved, and no need to ask

@@ -122,12 +122,30 @@ TAKEN = {
 }
 
 
+# the order of the skills: which one is maxed first ("order/win rate/share/games"), and the first ten points
+SKILLED = {
+    "jinx": ("QWE/53.7/98.2/370655 QEW/51.1/1.4/5299 WQE/52/0.4/1610", "1231141212/53/80/300000 1321141212/54/12/45000 1231141313/50/1/4000"),
+    "darius": ("QEW/52.3/91/240239 QWE/48.3/8.2/21786 WQE/41.7/0.6/1573",
+               "2131141313/52.2/34.2/90352 1231141313/52.8/19.8/52227 1321141313/52.2/16.3/43136 2311141313/52.4/14.8/39016 2131141212/48/1.8/4752"),
+    "darius/aatrox": ("QEW/52.5/90.5/5500 QWE/46.5/8.8/535", "2131141313/51.4/27.4/1667 1321141313/54/21/1273 1231141313/53.4/20/1216 2311141313/52.5/17.2/1048"),
+    "karma": ("QEW/51/57.1/156272 EQW/51.5/31.4/86143 QWE/48/6.6/17955 EWQ/50.6/4.5/12398",
+              "1321141313/50.5/37.3/90000 1323343311/49.7/11.6/35084 1231141313/50.7/9.2/27946"),
+    "udyr": ("QEW/54.1/58.2/39025 RWQ/51.8/15.9/10645 REQ/53.5/9.8/6588", "1423111313/53.9/48.4/33149 1423444242/52.4/17.7/12162 4123111313/54.2/6.3/4336"),
+}
+
+
+def skilled(name: str) -> tuple[list[list], list[list]]:
+    """[[order, win rate, games]], [[path, win rate, games]]"""
+    return tuple([[what, float(won), int(games)] for what, won, _share, games in (x.split("/") for x in part.split())]
+                 for part in SKILLED.get(name, ("", "")))
+
+
 def taken(name: str) -> list[list]:
     """[[spell, spell, win rate, games]]"""
     return [[*map(int, pair.split("_")), float(won), int(games)] for pair, won, _share, games in (x.split("/") for x in TAKEN[name].split())]
 
 
-def spells_page(rows: list[list]) -> str:
+def spells_page(rows: list[list], skills: list[list] = (), paths: list[list] = ()) -> str:
     """The part of a LoLalytics page that has them: one list of everything, that refers to itself in base 36."""
     objs: list = ["something", {"spell": "0", "other": "0"}, {"spells": "3!"}, {"1": "0"}] + ["x"] * 40
 
@@ -137,8 +155,10 @@ def spells_page(rows: list[list]) -> str:
         while n or not out:
             n, out = n // 36, "0123456789abcdefghijklmnopqrstuvwxyz"[n % 36] + out
         return out
-    table = put([put([put(f"{a}_{b}"), put(won), put(1.0), put(games)]) for a, b, won, games in rows])
-    objs.append({"skills": "0", "spells": table})
+    def table(rows) -> str:
+        return put([put([put(what), put(won), put(1.0), put(games)]) for what, won, games in rows])
+    objs.append({"skillEarly": "0", "spells": table([(f"{a}_{b}", won, games) for a, b, won, games in rows]),
+                 "skillOrder": table(skills), "skill10": table([(int(p), won, games) for p, won, games in paths])})
     return ('<script type="qwik/json">{"no": 1}</script><p>Summoner Spells</p>'
             f'<script type="qwik/json">{json.dumps({"refs": {}, "objs": objs})}</script><script>1</script>')
 
@@ -155,7 +175,7 @@ def page(url: str) -> bytes:
             name += " top" if "vslane=top" in url and f"{name} top" in TAKEN else ""
             if name not in TAKEN:
                 raise NotFound(url)
-            return spells_page(taken(name)).encode()
+            return spells_page(taken(name), *skilled(name)).encode()
         if slug not in DEALT:
             raise NotFound(url)
         return lolalytics_page(*DEALT[slug]).encode()

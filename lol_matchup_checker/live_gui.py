@@ -41,6 +41,7 @@ PHASES = {"Lobby": "in the lobby", "Matchmaking": "in queue", "ReadyCheck": "mat
 IN_GAME = ("GameStart", "InProgress", "Reconnect")
 OVER = ("WaitingForStats", "PreEndOfGame", "EndOfGame")
 FIRST_TRY_MS = 3000  # after something failed to load. Then twice as long every time, up to 30 s
+ALL_MAXED = 16  # from this level on, there's nothing left to choose
 REACTION_SECONDS = 5  # from seeing a summoner spell used to clicking it in the app
 
 HELP = {
@@ -65,6 +66,8 @@ HELP = {
     "spells": "How often players of your champion take these spells, in Emerald and above, also counted separately for the games "
               "against each of these enemies (LoLalytics).\n\nThe suggestion puts together what all enemies change, and looks at "
               "what your lane partner already has. That part is an estimate. The percentages are counted.",
+    "skills": "Which skill players of your champion max first, second and last (R whenever you can), and where their first three points "
+              "go. Counted like the summoner spells: in general and against each of these enemies. What they change together is an estimate.",
     "quest_boots": "When a bot laner's role quest is done, the boots move to a slot of their own, and the game doesn't tell apps "
                    "what's in it. The app remembers your boots and notices most purchases from your gold. If it missed them, press the button.",
     "left_out": "It's usually built on your champion, but it would do too little in this game, so another item takes its place. "
@@ -180,6 +183,8 @@ class LiveState:
         self.rune_asked = bool(live.get("rune_asked", False))
         self.spell_tips = tk.BooleanVar(value=bool(live.get("spell_tips", True)))
         self.spell_asked = bool(live.get("spell_asked", False))
+        self.skill_tips = tk.BooleanVar(value=bool(live.get("skill_tips", True)))
+        self.skill_asked = bool(live.get("skill_asked", False))
         self.rune_import = tk.BooleanVar(value=bool(live.get("rune_import", False)))  # by itself, after you lock in
         self.importing = Import()
         self.imported_for: tuple | None = None  # (champion, chosen player, role) of the page that was imported by itself
@@ -201,6 +206,7 @@ class LiveState:
                                      "behind_asked": self.behind_asked,
                                      "advice_tips": self.advice_tips.get(), "advice_asked": self.advice_asked,
                                      "rune_tips": self.rune_tips.get(), "spell_tips": self.spell_tips.get(), "spell_asked": self.spell_asked,
+                                     "skill_tips": self.skill_tips.get(), "skill_asked": self.skill_asked,
                                      "rune_asked": self.rune_asked, "rune_import": self.rune_import.get(), "spell_timers": self.spell_timers.get(), "like": self.like, "region": self.region,
                                      "typed": self.typed})
 
@@ -353,15 +359,21 @@ class LiveState:
         self.prefetch_builds(cid)
         advice = self.builds.advice(cid, d.my_lane or self.lane()[0], like)
         loading = not self.builds.ready(cid, like[0]) and not self.builds.gave_up(cid, like[0])
-        return RuneState(champ, advice or ("loading" if loading else "failed"), self.spells_now(d, cid) if self.spell_tips.get() else None,
-                         frozenset(d.me.spells))
+        state = RuneState(champ, advice or ("loading" if loading else "failed"), have=frozenset(d.me.spells))
+        if self.spell_tips.get() or self.skill_tips.get():
+            lane, foe = d.my_lane or self.lane()[0], self.enemy()[0]
+            opponent = next((c for c in d.enemy_ids if foe and self.name(c) == foe), 0)
+            enemies = {c: lane if c == opponent else None for c in d.enemy_ids}
+            self.builds.prefetch_played(cid, lane, enemies)
+            if self.spell_tips.get():
+                state.spells = self.spells_now(d, cid, lane, enemies)
+            if self.skill_tips.get():
+                self.builds.prefetch_abilities(cid)
+                state.skills = self.builds.skill_advice(cid, lane, enemies)
+        return state
 
-    def spells_now(self, d: Draft, cid: int) -> SpellAdvice | str:
+    def spells_now(self, d: Draft, cid: int, lane: Lane, enemies: dict[int, Lane | None]) -> SpellAdvice | str:
         """Which summoner spells to take against the enemies that are known so far."""
-        lane, foe = d.my_lane or self.lane()[0], self.enemy()[0]
-        opponent = next((c for c in d.enemy_ids if foe and self.name(c) == foe), 0)
-        enemies = {c: lane if c == opponent else None for c in d.enemy_ids}
-        self.builds.prefetch_spells(cid, lane, enemies)
         other = next((p for p in d.allies if not p.me and p.champion and p.lane and p.lane == PARTNER.get(lane)), None)
         return self.builds.spell_advice(cid, lane, enemies, (self.name(other.champion), other.spells) if other else ("", ()))
 
@@ -545,6 +557,12 @@ class LiveState:
         build = self.builds.suggest(s, like)
         if build and s.gold is not None and self.advice_tips.get():
             build.advice, build.watch = tips.to_buy(s, build, self.builds.items), tips.to_watch(s, build, self.builds.items)
+        if build and self.skill_tips.get() and not (self.game and self.game.me and self.game.me.level >= ALL_MAXED):
+            enemies = {f.champ["key"]: s.lane if f.lane == s.lane else None for f in s.enemies}
+            self.builds.prefetch_played(cid, s.lane, enemies)
+            self.builds.prefetch_abilities(cid)
+            advice = self.builds.skill_advice(cid, s.lane, enemies)
+            build.skills = None if isinstance(advice, str) else advice.choices[0]
         if build and s.gold is not None:
             self.their_damage = _champions(s.enemies), (build.teams.physical, build.teams.mixes)
         return build or ("failed" if self.builds.gave_up(cid, like[0]) else "loading")
@@ -552,7 +570,7 @@ class LiveState:
     def option_changed(self, var: tk.BooleanVar) -> None:
         """Switched by hand: no need to ask about it any more."""
         for switch, asked in ((self.ban_tips, "ban_asked"), (self.build_tips, "build_asked"), (self.behind_tips, "behind_asked"), (self.advice_tips, "advice_asked"),
-                            (self.rune_tips, "rune_asked"), (self.spell_tips, "spell_asked")):
+                            (self.rune_tips, "rune_asked"), (self.spell_tips, "spell_asked"), (self.skill_tips, "skill_asked")):
             if var is switch:
                 setattr(self, asked, True)
         self.app.root.attributes("-topmost", self.on_top.get())
@@ -964,6 +982,12 @@ class LiveScreen:
 
     def leave(self) -> None:
         self.app.show_home()
+
+    def keep_skills(self, keep: bool) -> None:
+        self.s.skill_asked = True
+        self.s.skill_tips.set(keep)
+        self.s.save()
+        self.redraw()
 
     def keep_spells(self, keep: bool) -> None:
         self.s.spell_asked = True

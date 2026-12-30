@@ -92,9 +92,10 @@ def selftest() -> int:
             from lol_matchup_checker import spells
 
             page = ugg_data._get_bytes(builds.LOLALYTICS_VS.format("jinx", "leona") + "?lane=bottom").decode("utf-8", "replace")
-            found = spells.as_table(spells.read_spells(page), Lane.ADC)
-            return "Jinx against Leona: " + ", ".join(f"{'+'.join(s[8:] for s in p)} {g}" for p, (_w, g) in list(found.items())[:4])
-        online("LoLalytics' summoner spells", taken)
+            found = spells.as_played(spells.read_played(page), Lane.ADC)
+            return ("Jinx against Leona: " + ", ".join(f"{'+'.join(s[8:] for s in p)} {g}" for p, (_w, g) in list(found.spells.items())[:4])
+                    + "; max " + ", ".join(f"{o} {g}" for o, (_w, g) in list(found.skills.items())[:2]) + f"; {len(found.paths)} paths")
+        online("LoLalytics' summoner spells and skills", taken)
         online("u.gg builds", players)
         return f"{sum(i.finished for i in items.by_id.values())} finished items, patch {version}"
 

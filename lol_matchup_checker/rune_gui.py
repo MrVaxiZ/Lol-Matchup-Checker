@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from .build_gui import CardView
@@ -10,9 +11,10 @@ from .options_gui import Switch
 from .runes import SHARD_ROWS, Advice, Rune, Setup
 from .live import SPELL_NAMES
 from .sheet import Button, Frame, Label, Other, paints
-from .spells import Choice, SpellAdvice
+from .spells import Choice, SkillAdvice, Skills, SpellAdvice
 
 TREE_COLORS = {8000: "#c8aa6e", 8100: "#dc4747", 8200: "#9faafc", 8400: "#a1d586", 8300: "#49aab9"}  # as in League
+_NUMBERS = re.compile(r" of .+? players (?:take them|do that)")  # "27% of Darius players take them, 36% against ..."
 
 
 @dataclass
@@ -21,6 +23,7 @@ class RuneState:
     advice: Advice | str  # "loading" or "failed"
     spells: SpellAdvice | str | None = None  # which summoner spells to take. None: switched off
     have: frozenset[str] = frozenset()  # the ones you have now
+    skills: SkillAdvice | str | None = None  # which skill to max first. None: switched off
 
 
 class RuneView(CardView):
@@ -29,7 +32,8 @@ class RuneView(CardView):
         mine = self._matchup(ans)
         base = (state.champ["key"], s.rune_asked, s.like_for(state.champ["key"]), s.status_of(state.champ["key"]),
                 (ans.enemy, mine.win_rate, mine.games) if mine else ans.enemy if ans else None, tuple(sorted(s.builds.failed)),
-                self.screen.narrow, self._big(), str(state.spells), state.have, s.spell_asked,
+                self.screen.narrow, self._big(), str(state.spells), state.have, s.spell_asked, str(state.skills), s.skill_asked,
+                self.abilities_loaded(state.champ) if state.skills else (),
                 tuple(self._spell_loaded(x) for c in state.spells.choices for x in c.spells) if isinstance(state.spells, SpellAdvice) else ())
         if not isinstance(advice, Advice):
             return base + (advice,)
@@ -196,6 +200,8 @@ class RuneView(CardView):
             self.screen._card_head(box, "Your matchup", "shows up as soon as your lane opponent is known")
         if state.spells:
             self._spells(box, state)
+        if state.skills:
+            self._skills(box, state)
         advice = state.advice
         if not isinstance(advice, Advice):
             return
@@ -230,22 +236,59 @@ class RuneView(CardView):
             self._label(head, "loading…" if spells == "loading" else "couldn't be loaded yet", "small", "muted").pack(side="left")
             return
         first, *others = spells.choices
-        self._pair(box, first, 34, "h2", state.have)
-        for choice in others[:2 if self._big() else 1]:
-            self._pair(box, choice, 22, "small", state.have)
+        self._pair(box, first, 34, state.have)
+        for choice in others[:self._alternatives(state)]:
+            self._pair(box, choice, 22, state.have)
 
-    def _pair(self, box, choice: Choice, size: int, font: str, have: frozenset[str]) -> None:
-        px, icons = self.px, self.app.icons
-        line = self._line(box, padx=px(14), pady=px(3))
-        for spell in choice.spells:
-            photo = icons.get(f"spell {spell}", px(size)) if self._spell_loaded(spell) else None
-            Label(line, image=photo or icons.blank(px(size)), bg=C["panel"], bd=0).pack(side="left", padx=(0, px(4)))
+    @staticmethod
+    def _alternatives(state: RuneState) -> int:
+        """How many of them there's room for, next to the other rune pages."""
+        return 1 if isinstance(state.advice, Advice) and state.advice.others else 2
+
+    def _pair(self, box, choice: Choice, size: int, have: frozenset[str]) -> None:
+        pictures = [self.app.icons.get(f"spell {s}", self.px(size)) if self._spell_loaded(s) else None for s in choice.spells]
+        top = self._with_pictures(box, pictures, size, " + ".join(SPELL_NAMES[s] for s in choice.spells), choice.why)
+        px = self.px
+        if have == set(choice.spells):
+            self._label(top, "✓ you have them" if size > 30 or self._big() else "✓", "small", "green").pack(side="left", padx=px(8))
+        if choice.warning:
+            self._label(top, choice.warning, "small", "yellow").pack(side="left", padx=px(8))
+
+    def _with_pictures(self, box, pictures: list, size: int, title: str, why: str) -> Frame:
+        """Pictures, and next to them a title with a reason below (in a small window, a short one behind it, if it's
+        only an alternative). Returns the title's line."""
+        px, first = self.px, size > 30
+        line = self._line(box, padx=px(14), pady=px(3 if first or self._big() else 1))
+        for photo in pictures:
+            Label(line, image=photo or self.app.icons.blank(px(size)), bg=C["panel"], bd=0).pack(side="left", padx=(0, px(4)))
         text = Frame(line, bg=C["panel"])
         text.pack(side="left", padx=(px(6), 0))
         top = self._line(text)
-        self._label(top, " + ".join(SPELL_NAMES[s] for s in choice.spells), font).pack(side="left")
-        if have == set(choice.spells):
-            self._label(top, "✓ you have them", "small", "green").pack(side="left", padx=px(8))
-        if choice.warning:
-            self._label(top, choice.warning, "small", "yellow").pack(side="left", padx=px(8))
-        self._label(text, choice.why, "small", "muted", wraplength=px(320 if self.screen.narrow else 440), justify="left").pack(anchor="w")
+        self._label(top, title, "h2" if first else "small").pack(side="left")
+        if first or self._big():
+            room = (385 if self.screen.narrow else 460) - len(pictures) * (size + 4)
+            self._label(text, why, "small", "muted", wraplength=px(room), justify="left").pack(anchor="w")
+        else:
+            self._label(top, _NUMBERS.sub("", why), "small", "muted").pack(side="left", padx=(px(10), 0))
+        return top
+
+    def _skills(self, box, state: RuneState) -> None:
+        """Which skill to max first, and what else players do."""
+        px, s, skills = self.px, self.s, state.skills
+        if s.rune_asked and (s.spell_asked or not state.spells) and not s.skill_asked and isinstance(skills, SkillAdvice):  # one question at a time
+            self.screen.ask(box, "This is a skill suggestion.", self.screen.keep_skills)
+        head = self._line(box, padx=px(14), pady=(px(8), px(2)))
+        self._label(head, "Skills to max", "small", "gold").pack(side="left")
+        self.screen.help_mark(head, "skills").pack(side="left", padx=px(6))
+        if not isinstance(skills, SkillAdvice):
+            self._label(head, "loading…" if skills == "loading" else "couldn't be loaded yet", "small", "muted").pack(side="left")
+            return
+
+        def show(choice: Skills, size: int) -> None:
+            pictures = [self.ability_picture(state.champ, key, size) for key in choice.order] if any(self.abilities_loaded(state.champ)) else []
+            top = self._with_pictures(box, pictures, size, "  ›  ".join(choice.order), choice.why)
+            if choice.start and (size > 30 or self._big()):
+                self._label(top, f"start with {', '.join(choice.start)}", "small", "text").pack(side="left", padx=px(12))
+        show(skills.choices[0], 34)
+        for choice in skills.choices[1:1 + self._alternatives(state)]:
+            show(choice, 22)

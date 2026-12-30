@@ -307,6 +307,8 @@ class Overview:
     shards: list[int] = field(default_factory=list)
     spells: list[int] = field(default_factory=list)  # summoner spells, by number
     spell_games: int = 0
+    skills: str = ""  # "QEW": which one is maxed first
+    path: list[str] = field(default_factory=list)  # every single point
 
 
 def read_overview(raw, lane: Lane, rank: str) -> Overview | None:
@@ -327,6 +329,10 @@ def read_overview(raw, lane: Lane, rank: str) -> Overview | None:
             pass
         try:
             found.spells, found.spell_games = [int(i) for i in d[1][2]], int(d[1][0])
+        except (IndexError, TypeError, ValueError):
+            pass
+        try:
+            found.skills, found.path = str(d[4][3]), [str(k) for k in d[4][2]]
         except (IndexError, TypeError, ValueError):
             pass
         if found.games >= 300:
@@ -847,6 +853,7 @@ class Build:
     advice: list = field(default_factory=list)  # tips.py: what else to buy
     watch: list = field(default_factory=list)  # and what to watch out for
     usual: list[Item] = field(default_factory=list)  # behind: what you'd build next if you weren't
+    skills: spells.Skills | None = None  # which skill to max first
     left_out: tuple[Item, str] | None = None  # what the player or the pros usually build, and why you shouldn't now
     some_boots: bool = False  # you have boots, but it isn't known which
 
@@ -1135,7 +1142,7 @@ class BuildData:
         self.typed: list[list[str]] = []  # players you typed in: [key, name]
         self.overview: dict[int, dict] = {}
         self.dealt: dict[int, Mix] = {}  # champion -> what its damage consists of
-        self.spell_tables: dict[tuple[int, Lane, int, Lane | None], spells.Table] = {}  # (champion, lane, enemy or 0, their lane)
+        self.played: dict[tuple[int, Lane, int, Lane | None], spells.Played] = {}  # (champion, lane, enemy or 0, their lane)
         self.abilities: dict[int, list[Ability]] = {}
         self.cooldowns: dict[str, int] = {}  # summoner spell -> seconds, without anything that shortens it
         self.failed: dict[str, str] = {}
@@ -1183,31 +1190,47 @@ class BuildData:
         """What an enemy's damage consists of, and which abilities deal it."""
         if cid in self.champions and cid not in self.dealt:
             self._start(f"damage:{cid}", lambda: self._load_damage(cid))
+        self.prefetch_abilities(cid)
+
+    def prefetch_abilities(self, cid: int) -> None:
         if cid in self.champions and cid not in self.abilities:
             self._start(f"abilities:{cid}", lambda: self._load_abilities(cid))
 
-    def prefetch_spells(self, cid: int, lane: Lane, enemies: dict[int, Lane | None]) -> None:
-        """Which summoner spells players take on a champion: in general, and against each of these enemies.
+    def prefetch_played(self, cid: int, lane: Lane, enemies: dict[int, Lane | None]) -> None:
+        """Which summoner spells players take on a champion, and what they max: in general, and against each of these enemies.
         enemies: champion -> the lane, if it's certain (else it's the one they usually play)."""
         if cid not in self.champions:
             return
         for enemy, place in ((0, None), *enemies.items()):
-            if (cid, lane, enemy, place) not in self.spell_tables and (not enemy or enemy in self.champions):
+            if (cid, lane, enemy, place) not in self.played and (not enemy or enemy in self.champions):
                 self._start(f"spells:{cid}:{lane.value}:{enemy}:{place.value if place else ''}",
-                            lambda e=enemy, p=place: self._load_spells(cid, lane, e, p))
+                            lambda e=enemy, p=place: self._load_played(cid, lane, e, p))
+
+    def _against(self, cid: int, lane: Lane, enemies: dict[int, Lane | None]) -> dict[str, spells.Played]:
+        return {self.champions[e]["name"]: found for e, p in enemies.items() if (found := self.played.get((cid, lane, e, p)))}
 
     def spell_advice(self, cid: int, lane: Lane, enemies: dict[int, Lane | None], partner: tuple[str, tuple[str, ...]] = ("", ())
                      ) -> spells.SpellAdvice | str:
         """The summoner spells to take, "loading" or "failed"."""
-        name, table = self.champions[cid]["name"], self.spell_tables.get((cid, lane, 0, None))
-        if table:
-            against = {self.champions[e]["name"]: t for e, p in enemies.items() if (t := self.spell_tables.get((cid, lane, e, p)))}
-            if advice := spells.advise(name, table, against, partner=partner):
+        name, usual = self.champions[cid]["name"], self.played.get((cid, lane, 0, None))
+        if usual:
+            if advice := spells.advise(name, usual.spells, {n: p.spells for n, p in self._against(cid, lane, enemies).items()}, partner=partner):
                 return advice
-        elif table is None and f"spells:{cid}:{lane.value}:0:" not in self.finished:
+        elif f"spells:{cid}:{lane.value}:0:" not in self.finished:
             return "loading"
         o = read_overview(self.overview.get(cid), lane, self.live.rank)
         return (spells.usual_pair(name, o.spells, o.spell_games, o.games, lane) if o else None) or "failed"
+
+    def skill_advice(self, cid: int, lane: Lane, enemies: dict[int, Lane | None]) -> spells.SkillAdvice | str:
+        """Which skill to max first, "loading" or "failed"."""
+        name, usual = self.champions[cid]["name"], self.played.get((cid, lane, 0, None))
+        if usual:
+            if advice := spells.advise_skills(name, usual, self._against(cid, lane, enemies)):
+                return advice
+        elif f"spells:{cid}:{lane.value}:0:" not in self.finished:
+            return "loading"
+        o = read_overview(self.overview.get(cid), lane, self.live.rank)
+        return (spells.usual_skills(name, o.skills, o.path) if o else None) or "failed"
 
     def prefetch_cooldowns(self) -> None:
         if not self.cooldowns:
@@ -1589,20 +1612,21 @@ class BuildData:
                 self.failed.pop("LoLalytics", None)
         self.dealt[cid] = Mix(**cached[0])
 
-    def _load_spells(self, cid: int, lane: Lane, enemy: int, place: Lane | None) -> None:
+    def _load_played(self, cid: int, lane: Lane, enemy: int, place: Lane | None) -> None:
         def name(c: int) -> str:
             return self.champions[c]["id"].lower().replace("monkeyking", "wukong")
-        file = f"taken_{cid}_{lane.value}_{enemy}{f'_{place.value}' if place else ''}.json"
+        file = f"played_{cid}_{lane.value}_{enemy}{f'_{place.value}' if place else ''}.json"
         cached = self.live._read(file)
         if not cached or cached[1] >= DAMAGE_FRESH_HOURS * 3600:
             url = (LOLALYTICS_VS.format(name(cid), name(enemy)) if enemy else LOLALYTICS.format(name(cid))) + f"?lane={spells.LANES[lane]}"
+            self._forget("taken_*.json")  # what v2.2.12 kept
             try:
-                cached = self._site("LoLalytics", url + (f"&vslane={spells.LANES[place]}" if place else ""), file, spells.read_spells), 0.0
+                cached = self._site("LoLalytics", url + (f"&vslane={spells.LANES[place]}" if place else ""), file, spells.read_played), 0.0
             except Exception:
                 if not cached:
                     raise
                 self.failed.pop("LoLalytics", None)
-        self.spell_tables[cid, lane, enemy, place] = spells.as_table(cached[0], lane)
+        self.played[cid, lane, enemy, place] = spells.as_played(cached[0], lane)
 
     def _load_cooldowns(self) -> None:
         self._get_items()  # finds out the version
