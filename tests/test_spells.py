@@ -244,6 +244,16 @@ def test_skills_during_the_game(app):  # noqa: F811
     play(3)
     settle(app, lambda: "start with W, Q, E" in visible(app))
     assert "Max" in visible(app)
+    card = app.live_screen.left
+    for asked in (True, False):  # also below the question
+        s.build_asked = asked
+        app.live_screen.redraw()
+        app.root.update()
+        lines = card.widget.pack_slaves()
+        lowest = max(lines, key=lambda w: w.winfo_y() + w.winfo_height())
+        assert any(w.winfo_class() == "Label" and w.cget("text") == "Max" for line in lowest.winfo_children() for w in line.winfo_children())
+        assert card.widget.winfo_height() - lowest.winfo_y() - lowest.winfo_height() < 20
+    s.build_asked = True
     s.skill_tips.set(False)
     assert "start with" not in visible(app)
     s.skill_tips.set(True)

@@ -152,7 +152,7 @@ class OptionsWindow:
             self.top.destroy()  # the pop-up is there now
             return
         self.update_btn.configure(text={"newest": "✓ You have the newest version", "failed": "GitHub didn't answer. Try again",
-                                        "found": f"Version {self.app.updates.release.version} is out: it's offered after champ select"
+                                        "found": f"Version {self.app.updates.release.version} is out: it's offered {self.app.updates.later()}"
                                         if result == "found" else ""}[result])
 
     def _redraw(self) -> None:

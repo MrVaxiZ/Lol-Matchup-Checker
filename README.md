@@ -154,7 +154,7 @@ close it, right-click the icon and choose **Quit**. It hardly uses any CPU while
 - **Updates:** the app looks for a new version when it starts, when you open its window, and every 15 minutes. **⚙ Options → Check for
   updates** looks right away and shows which version you have. When a new version is out, the app asks whether to update. **Update now** downloads it, checks it
   against GitHub's checksum, replaces the .exe and restarts, keeping your champions and settings. **Skip this
-  version** stays quiet until the next one. It never asks during champ select.
+  version** stays quiet until the next one. It never asks, and never restarts, during champ select or a game.
 - A full run takes seconds, and every run gets u.gg's latest numbers.
 - Excel files go to **Documents\LoL Matchup Checker**.
 

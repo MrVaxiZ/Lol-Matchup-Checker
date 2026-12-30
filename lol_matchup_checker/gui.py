@@ -1048,6 +1048,12 @@ class App:
         if updates and updates.release and link and link.winfo_exists():
             link.configure(text=f"⬆ Version {updates.release.version} is available", cursor="hand2")
 
+    def _ask_for_update(self) -> None:
+        updates = self.updates
+        if updates.release and updates.busy():
+            self.update_link.configure(text=f"⬆ Version {updates.release.version}: {updates.later()}")
+        updates.offer()
+
     def save_start_screen(self) -> None:
         self.settings.put("start_screen", "live" if self.start_live.get() else "home")
 
@@ -1070,7 +1076,7 @@ class App:
                  fg=C["muted"], bg=C["bg"]).pack(pady=(self.px(4), 0))
         self.update_link = tk.Label(wrap, font=self.f["btn"], fg=C["gold"], bg=C["bg"])
         self.update_link.pack(pady=(self.px(2), self.px(14)))
-        self.update_link.bind("<Button-1>", lambda e: self.updates.offer())
+        self.update_link.bind("<Button-1>", lambda e: self._ask_for_update())
         self.paint_update_link()
 
         cards = tk.Frame(wrap, bg=C["bg"])

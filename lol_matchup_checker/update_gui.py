@@ -1,7 +1,8 @@
 """The "new version available" pop-up: update now, skip this version, or later.
 
-It never gets in the way: not during champ select (you have ~20 seconds there) and not while results
-are loading. If champ select starts while it's open, it goes away and comes back afterwards.
+It never gets in the way: not during champ select (you have ~20 seconds there), not during a game and not while
+results are loading. If one of them starts while it's open, it goes away and comes back afterwards. The same goes for
+the download's progress, for what went wrong, and above all for the restart.
 """
 
 from __future__ import annotations
@@ -29,7 +30,9 @@ class Updates:
         self.release: updater.Release | None = None
         self.exe = Path(sys.executable)
         self.card: tk.Frame | None = None
-        self.state = "idle"  # idle, waiting (to be shown), offer, downloading, ready (to restart), error
+        self.state = "idle"  # idle, waiting (to be shown), offer, downloading, ready (to restart), failed (to be shown), error
+        self.problem = ""
+        self.turn = 0  # only the latest _tick goes on
         self.cancel = threading.Event()
         self.put_off = ""  # "Later": not again before the app is started again or there's an even newer one
         self.asked_at = float("-inf")
@@ -98,9 +101,9 @@ class Updates:
         elif what == "newer":  # than the one in the pop-up
             self.release = value
             self.app.paint_update_link()
-            if self.state == "downloading":
+            if self.state == "downloading" and not self.busy():
                 self._show_progress()
-        elif what == "progress" and self.state == "downloading":
+        elif what == "progress" and self.state == "downloading" and self.card is not None:
             done, total = value
             self.status.configure(text=f"Downloading…  {done / 1e6:.0f} of {total / 1e6:.0f} MB" if total else "Downloading…")
             self.bar.place(relx=0, rely=0, relheight=1, relwidth=min(1.0, done / total) if total else 0)
@@ -111,11 +114,17 @@ class Updates:
             self.new, self.state = value, "ready"
             self._tick()
         elif what == "failed" and self.state == "downloading":
-            self._error(value)
+            self.problem, self.state = value, "failed"
+            self._tick()
 
     def busy(self) -> bool:
         """Something more important is on the screen, or the window is hidden in the tray."""
-        return self.app.running or self.app.hidden or bool(self.app.live and (self.app.live.draft or self.app.live.phase == "ChampSelect"))
+        live = self.app.live
+        return self.app.running or self.app.hidden or bool(live and (live.draft or live.phase == "ChampSelect" or live.playing()))
+
+    def later(self) -> str:
+        """When it's shown, if not now."""
+        return "after your game" if self.app.live and self.app.live.playing() else "after champ select"
 
     def offer(self) -> None:
         if self.state == "idle" and self.release:  # (waiting: it's shown as soon as it can be)
@@ -123,16 +132,27 @@ class Updates:
             self._tick()
 
     def _tick(self) -> None:
-        if self.state == "waiting" and not self.busy():
+        self.turn += 1
+        turn, busy = self.turn, self.busy()
+        if self.state == "waiting" and not busy:
             self._show_offer()
-        elif self.state == "offer" and self.busy():
+        elif self.state == "offer" and busy:
             self.close("waiting")
+        elif self.state == "downloading":
+            if busy:
+                self._hide()  # it goes on in the background
+            elif self.card is None:
+                self._show_progress()
         elif self.state == "ready":
-            if not self.busy():
+            if not busy:
                 return self._finish()
-            self._hide()  # downloaded, but don't restart in the middle of champ select
-        if self.state in ("waiting", "offer", "ready"):
-            self.app.root.after(TICK_MS, self._tick)
+            self._hide()  # downloaded, but don't restart in the middle of champ select or a game
+        elif self.state == "failed":
+            if not busy:
+                return self._error(self.problem)
+            self._hide()
+        if self.state in ("waiting", "offer", "downloading", "ready", "failed"):
+            self.app.root.after(TICK_MS, lambda: turn == self.turn and self._tick())
 
     def skip(self) -> None:
         self.app.settings.put("skip_version", self.release.version)
@@ -149,6 +169,7 @@ class Updates:
         self.state = "downloading"
         self.cancel = cancel = threading.Event()
         self._show_progress()
+        self._tick()
         put, release = self.app.events.put, self.release
 
         def work() -> None:

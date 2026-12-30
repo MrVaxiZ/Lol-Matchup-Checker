@@ -11,6 +11,7 @@ import pytest
 pytest.importorskip("tkinter")
 
 from lol_matchup_checker import update_gui, updater  # noqa: E402
+from lol_matchup_checker.live_gui import LiveState  # noqa: E402
 
 NEW_EXE = b"MZ" + b"new version" * 50_000
 
@@ -124,7 +125,8 @@ class FakeApp:
     def __init__(self, skipped=None):
         self.waiting = []
         self.root = types.SimpleNamespace(after=lambda ms, fn: self.waiting.append(fn))
-        self.running, self.hidden, self.live = False, False, types.SimpleNamespace(draft=None, phase="Lobby")
+        self.running, self.hidden, self.live = False, False, types.SimpleNamespace(draft=None, phase="Lobby", game=None, over=False)
+        self.live.playing = lambda: LiveState.playing(self.live)
         self.settings = types.SimpleNamespace(data={"skip_version": skipped}, put=lambda k, v: self.settings.data.update({k: v}))
         self.paint_update_link = lambda: None
 
@@ -171,7 +173,7 @@ def test_never_during_champ_select(updates):
     u.handle("found", RELEASE)
     u.app.tick()
     assert u.log == []
-    u.app.live.phase, u.app.hidden = "InProgress", True  # nor while waiting in the tray
+    u.app.live.phase, u.app.hidden = "Lobby", True  # nor while waiting in the tray
     u.app.tick()
     assert u.log == []
     u.app.hidden = False
@@ -194,6 +196,69 @@ def test_no_restart_in_the_middle_of_champ_select(updates):
     u.app.live.draft = None
     u.app.tick()
     assert u.log[-1] == "restart"
+
+
+@pytest.mark.parametrize("phase", ["GameStart", "InProgress", "Reconnect"])
+def test_never_during_a_game(updates, phase):
+    u = updates()
+    u.app.live.phase = phase
+    u.handle("found", RELEASE)
+    u.app.tick()
+    assert u.log == [] and u.later() == "after your game"
+    u.app.live.phase = "EndOfGame"
+    u.app.tick()
+    assert u.log == ["offer"]
+    u.app.live.phase = phase  # a game starts while it's open
+    u.app.tick()
+    assert u.log == ["offer", "hide"]
+    u.app.live.phase = "Lobby"
+    u.app.tick()
+    assert u.log == ["offer", "hide", "offer"] and u.later() == "after champ select"
+
+
+def test_a_game_the_client_doesnt_know_about(updates):
+    """The League client can crash while the game goes on."""
+    u = updates()
+    u.app.live.phase, u.app.live.game = "None", types.SimpleNamespace(lost=False)
+    u.handle("found", RELEASE)
+    assert u.log == []
+    u.app.live.game.lost = True
+    u.app.tick()
+    assert u.log == ["offer"]
+
+
+def test_downloading_when_a_game_starts(updates, monkeypatch):
+    u = updates()
+    monkeypatch.setattr(update_gui.Updates, "_show_progress", lambda self: (setattr(self, "card", object()), u.log.append("progress")))
+    monkeypatch.setattr(update_gui.Updates, "_hide", lambda self: (setattr(self, "card", None), u.log.append("hide")))
+    monkeypatch.setattr(update_gui.Updates, "_error", lambda self, text: u.log.append(text))
+    monkeypatch.setattr(update_gui.threading, "Thread", lambda target, daemon: types.SimpleNamespace(start=lambda: None))
+    u.release, u.app.events = RELEASE, types.SimpleNamespace(put=lambda e: None)
+    u.update()
+    assert u.log == ["progress"]
+    u.app.live.phase = "InProgress"
+    u.app.tick()
+    u.handle("progress", (5, 10))
+    u.handle("newer", RELEASE)
+    assert u.log == ["progress", "hide"] and u.state == "downloading"  # it goes on, but you don't see it
+    u.app.live.phase = "Lobby"
+    u.app.tick()
+    assert u.log[-1] == "progress"
+    u.app.live.phase = "InProgress"
+    u.handle("downloaded", "new.exe")
+    for _ in range(5):
+        u.app.tick()
+    assert "restart" not in u.log and len(u.app.waiting) <= 1  # one clock, however often something happens
+    u.app.live.phase = "PreEndOfGame"
+    u.app.tick()
+    assert u.log[-1] == "restart"
+    u.state, u.app.live.phase = "downloading", "InProgress"
+    u.handle("failed", "no internet")
+    u.app.tick()
+    assert "no internet" not in u.log
+    u.app.live.phase = "Lobby"
+    u.app.tick()
+    assert u.log[-1] == "no internet"
 
 
 def test_cancelled_at_the_last_moment(updates, exe):
@@ -281,3 +346,36 @@ def test_opening_the_window_looks_too(updates, web, monkeypatch):
     now[0] += 61
     u.window_opened()
     assert len(asked) == 2
+
+
+# ---------------------------------------------------------------- in the real window
+
+from test_sheet import app, root  # noqa: E402, F401 (fixtures)
+
+REAL = update_gui.Updates  # (the shared window has it switched off)
+
+
+def test_nothing_shows_up_in_the_window_while_you_play(app, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(REAL, "_regularly", lambda self: None)  # don't really ask GitHub
+    s, u, hidden = app.live, REAL(app), app.hidden
+    monkeypatch.setattr(app, "updates", u)
+    app.hidden = False
+    s.forget_game()
+    s.draft, s.phase = None, "InProgress"
+    app.settings.data.pop("skip_version", None)
+    try:
+        u.handle("found", RELEASE)
+        assert u.card is None and u.state == "waiting"
+        app.show_home()
+        app._ask_for_update()
+        assert app.update_link.cget("text") == "⬆ Version 2.1.6: after your game" and u.card is None
+        s.phase = "EndOfGame"
+        u._tick()
+        assert u.card is not None and u.state == "offer"
+        s.phase = "GameStart"
+        u._tick()
+        assert u.card is None and u.state == "waiting"
+    finally:
+        u.close()
+        u.release, app.hidden, s.phase = None, hidden, "None"
+        app.show_live()

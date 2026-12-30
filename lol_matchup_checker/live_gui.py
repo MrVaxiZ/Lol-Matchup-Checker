@@ -436,6 +436,10 @@ class LiveState:
 
     # ---- the game: running, over, or gone
 
+    def playing(self) -> bool:
+        """Are you in a game, from the loading screen on?"""
+        return self.phase in IN_GAME or bool(self.game and not self.over and not self.game.lost)
+
     def stage(self) -> str:
         if self.over:
             return "Game ended"

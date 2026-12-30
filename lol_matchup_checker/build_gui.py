@@ -200,6 +200,8 @@ class BuildView(CardView):
                     f"Couldn't load any builds for {name} yet. Trying again…")
             self._label(box, text, fg="muted" if state == "loading" else "yellow").pack(anchor="w", padx=px(14), pady=px(8))
             return
+        if state.skills:  # before everything else: so it's always at the very bottom, and there's always room for it
+            self._skills(box, state.skills, situation.me.champ)
         self.like_button(head, situation.me.champ)
         if not s.build_asked:  # one question at a time
             self.screen.ask(box, "This is a build suggestion.", self.screen.keep_builds)
@@ -207,8 +209,6 @@ class BuildView(CardView):
             self.screen.ask(box, "Safer items, as you're behind.", self.screen.keep_behind)
         elif state.advice + state.watch and not s.advice_asked:
             self.screen.ask(box, "This is advice for this game.", self.screen.keep_advice)
-        if state.skills and self.screen.room <= 12:  # a small window: first, so there's always room for it
-            self._skills(box, state.skills, situation.me.champ, side="bottom", fill="x")
         if state.behind:
             self._behind(box, state)
         self._advice(box, state.advice[:(2 if self.screen.room > 12 else 1) - bool(state.behind)])
@@ -217,20 +217,20 @@ class BuildView(CardView):
         if state.left_out:
             self._left_out(box, state)
         self._then(box, state, situation)
-        if state.skills and self.screen.room > 12:
-            self._skills(box, state.skills, situation.me.champ)
 
-    def _skills(self, box, skills: Skills, champ: dict, **where) -> None:
+    def _skills(self, box, skills: Skills, champ: dict) -> None:
         """Which skill to max first: one line, for when you level up."""
         px = self.px
-        line = self._line(box, padx=px(14), pady=(px(2), px(8)), **where)
+        border = Frame(box, bg=C["card"], highlightthickness=px(1), highlightbackground=C["gold"])
+        border.pack(side="bottom", fill="x", padx=px(12), pady=(px(6), px(10)))
+        line = self._line(border, padx=px(10), pady=px(6))
         self._label(line, "Max", "small", "gold").pack(side="left", padx=(0, px(8)))
         for n, key in enumerate(skills.order):
             if n:
                 self._label(line, "›", "small", "muted").pack(side="left", padx=px(6))
             photo = self.ability_picture(champ, key, 22)
             if photo:
-                Label(line, image=photo, bg=C["panel"], bd=0).pack(side="left", padx=(0, px(4)))
+                Label(line, image=photo, bg=C["card"], bd=0).pack(side="left", padx=(0, px(4)))
             self._label(line, key, "cell").pack(side="left")
         if skills.start:
             self._label(line, f"start with {', '.join(skills.start)}", "small", "muted").pack(side="left", padx=px(14))
