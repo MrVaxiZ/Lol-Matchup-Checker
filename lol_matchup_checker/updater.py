@@ -4,6 +4,9 @@ Windows doesn't let a running program be overwritten, but it can be renamed. So:
 .exe next to the current one, check it against the checksum GitHub publishes, rename the running one
 to "<name>.exe.old", give the new one its name, start it, close. The next start deletes the old file.
 If anything goes wrong before the last step, the current .exe stays exactly as it was.
+
+Other PCs aren't as friendly as they could be: a virus scanner or OneDrive may hold a new file for a few seconds, and
+downloads break off. So both are tried more than once.
 """
 
 from __future__ import annotations
@@ -22,6 +25,8 @@ REPOS = ("MrVaxiZ/Lol-Matchup-Checker", "MrVaxiZ/Lol-Matchup-Checker_v2")  # cur
 API = "https://api.github.com/repos/{}/releases/latest"
 DOWNLOADS = "https://github.com/MrVaxiZ/"  # never download the app from anywhere else
 ASSET = "LoL-Matchup-Checker.exe"
+TRIES, PAUSE_S = 3, 2.0  # downloads
+LOCKED_S = 20.0  # how long to wait for a file that another program holds
 
 
 @dataclass(frozen=True)
@@ -98,6 +103,24 @@ def download(release: Release, exe: Path, progress: Callable[[int, int], None] =
              cancelled: Callable[[], bool] = lambda: False) -> Path:
     """Download the new .exe next to the current one and check it. Returns its path ("<name>.exe.new")."""
     new = exe.with_name(exe.name + ".new")
+    try:
+        new.open("wb").close()
+    except OSError as exc:  # (Windows' ransomware protection says "file not found")
+        raise UpdateError(f"Windows doesn't let the app write to its folder ({exe.parent}). Move the app to another folder, "
+                          "or download the new version by hand.") from exc
+    for left in reversed(range(TRIES)):
+        try:
+            return _download(release, new, progress, cancelled)
+        except UpdateError:
+            if not left:
+                raise
+        time.sleep(PAUSE_S)
+    raise AssertionError
+
+
+def _download(release: Release, new: Path, progress: Callable[[int, int], None], cancelled: Callable[[], bool]) -> Path:
+    import http.client
+
     digest, done = hashlib.sha256(), 0
     try:
         with new.open("wb") as out, _open(release.download, 60) as resp:
@@ -115,29 +138,56 @@ def download(release: Release, exe: Path, progress: Callable[[int, int], None] =
                 raise UpdateError("The downloaded file isn't a Windows program, so it wasn't installed.")
     except BaseException as exc:
         _delete(new)
-        if isinstance(exc, PermissionError):
-            raise UpdateError(f"Windows doesn't let the app write to its folder ({exe.parent}).") from exc
-        if isinstance(exc, OSError):
+        if isinstance(exc, (OSError, http.client.HTTPException)):
             raise UpdateError(f"The download failed ({exc}).") from exc
         raise
     return new
 
 
-def install(new: Path, exe: Path) -> None:
-    """Swap the files. The running .exe keeps running from its renamed file."""
+def _move(what: Path, to: Path, wait_s: float) -> None:
+    """Rename a file, also if another program (a virus scanner, OneDrive) holds it for a moment."""
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            return os.replace(what, to)
+        except PermissionError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.25)
+
+
+def install(new: Path, exe: Path, wait_s: float = LOCKED_S) -> None:
+    """Swap the files. The running .exe keeps running from its renamed file. May take a while: not for the window's thread."""
+    _load_what_is_needed_later()
     old = exe.with_name(exe.name + ".old")
     if not _delete(old):  # still in use: a copy from before the previous update is open
         old = exe.with_name(f"{exe.name}.old{int(time.time())}")
     try:
-        os.replace(exe, old)
+        _move(exe, old, wait_s)
         try:
-            os.replace(new, exe)
+            _move(new, exe, wait_s)
         except OSError:
-            os.replace(old, exe)  # put the current one back
+            _move(old, exe, wait_s)  # put the current one back
             raise
     except OSError as exc:
         _delete(new)
+        if isinstance(exc, PermissionError):
+            raise UpdateError("Another program, probably your virus scanner, holds the app's file. Try again later, or download "
+                              f"the new version by hand. ({exc})") from exc
         raise UpdateError(f"Couldn't replace the app's file ({exc}).") from exc
+
+
+def _load_what_is_needed_later() -> None:
+    """The app reads its own code from its .exe, when it's needed for the first time. Once the .exe is the new version,
+    nothing can be read from it any more ("incorrect header check"). So load it before."""
+    import contextlib
+    import importlib
+    import pkgutil
+
+    for name in ("subprocess", "ctypes", "webbrowser", "traceback", "linecache", *(
+            f"{__package__}.{m.name}" for m in pkgutil.iter_modules(sys.modules[__package__].__path__) if m.name != "__main__")):
+        with contextlib.suppress(Exception):
+            importlib.import_module(name)
 
 
 def start(exe: Path) -> None:

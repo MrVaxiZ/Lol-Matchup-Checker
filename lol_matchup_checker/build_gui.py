@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import time
 import tkinter as tk
 from collections import Counter
+from tkinter import font as tkfont
 
 from .builds import HIDDEN_TRUE, Ability, Build, Item, Mix, Situation, Source, Teams, ability_name, champion_of, icon_name, labels
 from .data import Lane
@@ -11,12 +13,16 @@ from .gui import C, Popup, champion_slug
 from .live import SPELL_NAMES
 from .sheet import Button, Drawing, Frame, Label, Node, paints
 from .spells import Skills
-from .tips import cuts_healing
+from .tips import GROUPS, INFO, Tip, fitting
 
 DAMAGE = {"AD": ("#ee8a5c", "#c1602f"), "AP": ("#7ea8f8", "#3f6fc4"), "TD": ("#f0f2f5", "#d5dae1"),  # text, bar
           "hybrid": ("#c9a2f2", "#8d63c0")}
 HELPS = {"AD": "armor helps, magic resist hardly", "AP": "magic resist helps, armor hardly",
          "hybrid": "you need both armor and magic resist"}
+GROUP_COLORS = (C["red"], C["yellow"], C["muted"])  # of the tips: important, useful, info
+MOST_TIPS = 6
+BIG_PORTRAIT = 60
+DOUBLE_CLICK_S = 0.6
 QUEST_POSSIBLE = 480  # seconds: hardly any bot laner has the role quest done before
 KINDS = {"AD": "physical damage", "AP": "magic damage", "TD": "true damage"}
 
@@ -59,8 +65,7 @@ class CardView:
                         padx=self.px(10), pady=self.px(4), **({"image": mark, "compound": "left"} if mark else {}))
         button.place(relx=1.0, rely=0.0, anchor="ne")  # over the title's empty end, however long the line below is
 
-    def failures(self, box, champ: dict) -> None:
-        """Say so if a site couldn't be read, or has nothing about the chosen player."""
+    def _failures(self, champ: dict) -> list[str]:
         s, cid = self.s, champ["key"]
         key, name = s.like_for(cid)
         lines = [f"{site} couldn't be read just now, so its numbers are missing." for site in sorted(s.builds.failed)]
@@ -69,7 +74,11 @@ class CardView:
             looked = s.builds.looked.get((cid, key), 0)
             lines.append(f"{name} has no games on {champ['name']}" + (f" in the latest {looked} matches" if looked else "")
                          + ": showing all pros.")
-        for text in lines:
+        return lines
+
+    def failures(self, box, champ: dict) -> None:
+        """Say so if a site couldn't be read, or has nothing about the chosen player."""
+        for text in self._failures(champ):
             self._label(box, text, "small", "yellow").pack(side="bottom", anchor="w", padx=self.px(14), pady=self.px(4))
 
     # ---- your champion's skills
@@ -97,6 +106,8 @@ class BuildView(CardView):
     def __init__(self, screen):
         super().__init__(screen)
         self.tip = Popup(self.px)
+        self.heights: dict[str, int] = {}
+        self.thrown_at = 0.0
 
     def key(self, state, situation: Situation) -> tuple:
         """Changes when there's something new to draw."""
@@ -104,13 +115,14 @@ class BuildView(CardView):
         cid = situation.me.champ["key"]
         base = (s.build_asked, s.behind_asked, s.advice_asked, s.like_for(cid), s.status_of(cid), tuple(f.champ["name"] for f in situation.allies + situation.enemies),
                 s.app.rank_text(),
-                tuple(sorted(s.builds.failed)), self.screen.narrow, self.screen.room > 12)
+                tuple(sorted(s.builds.failed)), self.screen.narrow)
         if not isinstance(state, Build):
             return base + (state,)
-        shown = [r.item for r in state.rows] + state.start + state.buy_now
+        tips, with_more, asking = self._tips_shown(state, situation)
+        shown = [r.item for r in state.rows] + state.start + state.buy_now + [t.item for t in tips if t.item]
         b = state.behind
         return base + (b and (b.champ["name"], b.gold, b.levels, tuple(i.id for i in state.usual)), tuple((r.item.id, r.owned, *r.why) for r in state.rows), state.missing_gold, state.pro_games, state.keystone, state.like,
-                       tuple(i.id for i in state.start + state.buy_now), str(state.teams), str(state.advice), str(state.watch), state.some_boots, str(state.skills), self.abilities_loaded(situation.me.champ) if state.skills else (), self._may_have_boots(state, situation), state.left_out and (state.left_out[0].id, state.left_out[1]), tuple(f.champ["key"] in s.builds.abilities for f in situation.enemies),
+                       tuple(i.id for i in state.start + state.buy_now), str(state.teams), tuple((t.kind, t.title, t.more, t.why) for t in tips), with_more, asking, state.some_boots, str(state.skills), self.abilities_loaded(situation.me.champ) if state.skills else (), self._may_have_boots(state, situation), state.left_out and (state.left_out[0].id, state.left_out[1]), tuple(f.champ["key"] in s.builds.abilities for f in situation.enemies),
                        tuple(bool(self.item_picture(i, 32)) for i in shown))
 
     @staticmethod
@@ -144,12 +156,14 @@ class BuildView(CardView):
         s, everyone = self.s, [situation.me, *situation.allies, *situation.enemies]
         spells = [(self._whose(f, situation), x.rstrip("+")) for f in everyone for x in f.spells]
         return (tuple((f.champ["name"], f.known_as, f.lane, f.spells) for f in everyone), self.screen.spells_loaded([x for _w, x in spells]),
-                s.spell_timers.get(), bool(s.game and not s.over and s.builds.cooldowns), self.screen.tight, tuple(s.spell_left(*x) for x in spells))
+                s.spell_timers.get(), bool(s.game and not s.over and s.builds.cooldowns), self.screen.tight, self.screen.portrait(BIG_PORTRAIT), tuple(s.spell_left(*x) for x in spells))
 
     @paints("teams")
     def paint_teams(self, situation: Situation) -> None:
         px, screen = self.px, self.screen
         ours, theirs = screen._team_cards()
+        size = screen.portrait(BIG_PORTRAIT)
+        second_line = any(f.known_as[0] for f in situation.allies + situation.enemies)  # below the names: pros and streamers
         for card, title, color, fighters in ((ours, "Your team", "teal", [situation.me, *situation.allies]),
                                              (theirs, "Enemy team", "red", situation.enemies)):
             head = screen._team_head(card, title, color)
@@ -163,20 +177,24 @@ class BuildView(CardView):
                 me = fighter is situation.me
                 name = fighter.champ["name"]
                 whose = self._whose(fighter, situation)
-                cell = screen._player(strip, n, name, "gold" if me else "panel", name, "gold" if me else "text", fighter.spells, whose)
                 running = sorted((back, spell) for (w, spell), back in self.s.timers.items() if w == whose)
-                if running:  # when they're back, on the game's clock
-                    one = len(running) == 1 or screen.tight
-                    text = "  ".join(f"{SPELL_NAMES[spell] if one else SPELL_NAMES[spell][0]} {back // 60}:{back % 60:02d}"
-                                     for back, spell in running[:1 if one else 2])
-                    self._label(cell, text, "small", "gold").pack(padx=(0, screen.beside(text, whose)))
+                one = len(running) == 1 or screen.tight
+                when = "  ".join(f"{SPELL_NAMES[spell] if one else SPELL_NAMES[spell][0]} {back // 60}:{back % 60:02d}"
+                                 for back, spell in running[:1 if one else 2])  # when they're back, on the game's clock
+                # (without a second line it takes the place of the name: the portrait says that too, and nothing moves)
+                title, gold = (name, me) if second_line or not when else (when, True)
+                cell = screen._player(strip, n, name, "gold" if me else "panel", title, "gold" if gold else "text", fighter.spells, whose, size)
+                if not second_line:
+                    continue
+                if when:
+                    self._label(cell, when, "small", "gold").pack()
                     continue
                 who, status = fighter.known_as
-                line = self._line(cell, anchor="center", padx=(0, screen.beside(who, whose)))
+                line = self._line(cell, anchor="center")
                 mark = self.app.icons.badge(status, px(14)) if who else None
                 if mark:  # you're playing with a pro or streamer
                     Label(line, image=mark, bg=C["panel"], bd=0).pack(side="left", padx=(0, px(4)))
-                self._label(line, "you" if me else who if len(who) <= 11 else who[:10] + "…", "small", "gold" if me else "muted").pack(side="left")
+                self._label(line, who if len(who) <= 11 else who[:10] + "…", "small", "muted").pack(side="left")
 
     # ---- left: the build
 
@@ -205,13 +223,10 @@ class BuildView(CardView):
         self.like_button(head, situation.me.champ)
         if not s.build_asked:  # one question at a time
             self.screen.ask(box, "This is a build suggestion.", self.screen.keep_builds)
-        elif state.behind and not s.behind_asked and state.usual != [r.item for r in state.rows if not r.owned]:
+        elif self._ask_about_behind(state):
             self.screen.ask(box, "Safer items, as you're behind.", self.screen.keep_behind)
-        elif state.advice + state.watch and not s.advice_asked:
-            self.screen.ask(box, "This is advice for this game.", self.screen.keep_advice)
         if state.behind:
             self._behind(box, state)
-        self._advice(box, state.advice[:(2 if self.screen.room > 12 else 1) - bool(state.behind)])
         if state.next:
             self._next(box, state, next(row for row in state.rows if row.item.id == state.next.id), situation)
         if state.left_out:
@@ -234,13 +249,6 @@ class BuildView(CardView):
             self._label(line, key, "cell").pack(side="left")
         if skills.start:
             self._label(line, f"start with {', '.join(skills.start)}", "small", "muted").pack(side="left", padx=px(14))
-
-    def _advice(self, box, tips: list) -> None:
-        px, roomy = self.px, self.screen.room > 12
-        for tip in tips:
-            self._label(box, tip.title, "cell", "yellow").pack(anchor="w", padx=px(14), pady=(0, 0 if roomy and tip.more else px(5 if roomy else 2)))
-            if roomy and tip.more:
-                self._label(box, tip.more, "small", "muted").pack(anchor="w", padx=px(14), pady=(0, px(7)))
 
     def _next(self, box, state: Build, row, situation: Situation) -> None:
         """What to buy now, bigger than the rest: that's what you look for between two fights."""
@@ -367,6 +375,10 @@ class BuildView(CardView):
         if not isinstance(state, Build):
             return
         t = state.teams
+        found, with_more, asking = self._tips_shown(state, situation)
+        if asking:  # first what's at the bottom: so there's always room for it
+            self.screen.ask(box, "These are tips for this game.", self.screen.keep_advice)
+        self.failures(box, situation.me.champ)
         if t.going:
             self._notice(box, t.going)
         grid = Frame(box, bg=C["panel"])
@@ -397,23 +409,101 @@ class BuildView(CardView):
             if what:
                 self._label(who, " · ".join(what), "small", "muted").pack(anchor="w")
             self._damage(grid, t.mixes[name], 5, name, t).grid(row=r, column=2, sticky="we")
-        notes = []
-        if t.healers and cuts_healing(situation.me.items, self.s.builds.items):
-            notes.append(("You already cut their healing.", "muted"))
-        elif t.healers and not t.we_have_wounds:
-            notes.append(("Nobody on your team cuts their healing yet.", "yellow"))
-        elif t.healers:
-            notes.append((f"{t.we_have_wounds} already cuts their healing.", "muted"))
-        if any("nobody on your team cuts it" in tip.title for tip in state.advice[:2 if self.screen.room > 12 else 1]):
-            notes.clear()  # it's said on the left
-        notes += [(tip.title, "yellow") for tip in state.watch]
-        lack = [x for x in ("" if t.we_have_tank else "no tank besides you" if self._i_am_tank(situation) else "no tank",
-                            f"hardly any {t.we_lack} damage" if t.we_lack else "") if x]
-        if lack:
-            notes.append((f"Your team has {' and '.join(lack)}.", "muted"))
-        for n, (text, color) in enumerate(notes[:5 if self.screen.room > 12 else 2]):
-            self._label(box, text, "small" if color == "yellow" else "body", color, wraplength=px(420 if self.screen.narrow else 530), justify="left").pack(anchor="w", padx=px(14), pady=(px(10 if n == 0 else 2), 0))
-        self.failures(box, situation.me.champ)
+        if found:
+            self._tips(box, found, with_more)
+
+    # ---- the tips
+
+    def _tips_shown(self, state: Build, situation: Situation) -> tuple[list[Tip], bool, bool]:
+        """As many as there's room for below the enemies, whether the second line of each fits too, and whether to
+        ask about them (not if the question would leave no room for a tip)."""
+        s = self.s
+        if state.tips and not s.advice_asked and s.build_asked and not self._ask_about_behind(state):
+            found, with_more = self._tips_for(state, situation, asking=True)
+            if found:
+                return found, with_more, True
+        return (*self._tips_for(state, situation), False)
+
+    def _tips_for(self, state: Build, situation: Situation, asking: bool = False) -> tuple[list[Tip], bool]:
+        px, small, cell = self.px, self._height("small"), self._height("cell")
+        enemies = len(state.teams.mixes)
+        room = (self.screen.right_height - px(76) - max(px(30), small + px(12)) - enemies * max(px(43), cell + small + px(8))
+                - px(48) * bool(state.teams.going) - px(42) * asking - (small + px(9)) * len(self._failures(situation.me.champ))
+                - self._height("h2") - px(28))
+        long, short = max(px(31), 2 * small + px(1)), max(px(31), small + px(4))
+        rows = min(len(state.tips), MOST_TIPS)
+        if room >= long * min(rows, 3):  # better three that say everything than five that don't
+            return fitting(state.tips, min(rows, max(0, room // long))), True
+        return fitting(state.tips, min(rows, max(0, room // short))), False
+
+    def _height(self, font: str) -> int:
+        """Of a line of text."""
+        if font not in self.heights:
+            self.heights[font] = tkfont.Font(font=self.f[font]).metrics("linespace") + 2
+        return self.heights[font]
+
+    def _ask_about_behind(self, state: Build) -> bool:
+        return bool(state.behind and not self.s.behind_asked and state.usual != [r.item for r in state.rows if not r.owned])
+
+    def _tips(self, box, found: list[Tip], with_more: bool) -> None:
+        """A table: how important, a picture, what to do, and an X to never see that kind again."""
+        px = self.px
+        line = self._line(box, padx=px(14), pady=(px(12), px(4)))
+        self._label(line, "Tips", "h2").pack(side="left")
+        self.screen.help_mark(line, "tips").pack(side="left", padx=px(6))
+        table = Frame(box, bg=C["panel"])
+        table.pack(fill="x", padx=px(12))
+        table.grid_columnconfigure(2, weight=1)
+        for r, tip in enumerate(found):
+            color = GROUP_COLORS[tip.group]
+            first = r == 0 or found[r - 1].group != tip.group
+            gap = (px(4) if first and r else 0, px(1))
+
+            def cell(column: int, r: int = r, gap: tuple = gap) -> Node:
+                f = Frame(table, bg=C["card"])
+                f.grid(row=r, column=column, sticky="nsew", pady=gap)
+                return f
+            group = cell(0)
+            Frame(group, bg=color, width=px(3)).pack(side="left", fill="y")
+            if not self.screen.narrow:
+                self._label(group, GROUPS[tip.group] if first else "", "small", width=9).pack(side="left", padx=(px(8), 0))
+                group.children[-1].cfg["fg"] = color
+            photo = self.item_picture(tip.item, 24) if tip.item else self.app.icons.get(champion_of(tip.who), px(24)) if tip.who else None
+            Label(cell(1), image=photo or self.app.icons.blank(px(24)), bg=C["card"], bd=0).pack(padx=(px(8), 0), pady=px(3), expand=True)
+            text = cell(2)
+            inner = Frame(text, bg=C["card"])
+            inner.pack(anchor="w", fill="x", expand=True, padx=(px(10), 0))
+            labels_ = [self._label(inner, tip.title, "small", "text" if tip.group != INFO else "muted")]
+            if with_more and tip.more:
+                labels_.append(self._label(inner, tip.more, "small", "muted"))
+            for one in labels_:
+                one.pack(anchor="w")
+                one.bind("<Enter>", lambda e, tip=tip, more=with_more: self._whole_tip(e.widget, tip, more))
+                one.bind("<Leave>", lambda _e: self.tip.hide())
+            Button(cell(3), "✕", lambda tip=tip: self._throw_away(tip), font=self.f["small"], bg=C["card"], fg=C["muted"], hover=C["hover"],
+                   padx=px(9), pady=px(3)).pack(expand=True, fill="both")
+
+    def _throw_away(self, tip: Tip) -> None:
+        now = time.monotonic()
+        if now - self.thrown_at < DOUBLE_CLICK_S:  # the next one has just moved under the mouse
+            return
+        self.thrown_at = now
+        self.tip.hide()
+        self.screen.throw_away(tip.kind)
+
+    def _whole_tip(self, by: tk.Widget, tip: Tip, with_more: bool) -> None:
+        """If not everything can be read in the table."""
+        px, f = self.px, self.f
+        if not (tip.why or tip.more and not with_more or by.winfo_reqwidth() > by.winfo_width()):
+            return
+
+        def fill(box: tk.Frame) -> None:
+            for n, (text, font, fg) in enumerate(((tip.title, "cell", "text"), (tip.more, "body", "text"), (tip.why, "body", "muted"))):
+                if text:
+                    tk.Label(box, text=text, font=f[font], fg=C[fg], bg=C["card"], justify="left", wraplength=px(340)).pack(
+                        anchor="w", padx=px(12), pady=(px(9) if n == 0 else 0, px(4)))
+            tk.Frame(box, bg=C["card"], height=px(5)).pack()
+        self.tip.show(by, (tip.kind, tip.title, tip.more, tip.why), fill)
 
     def _notice(self, box, going: dict[str, str]) -> None:
         """Someone who can go either way has made up their mind, or someone builds what nobody expects."""
@@ -539,8 +629,3 @@ class BuildView(CardView):
             for n, note in enumerate(notes, start=len(rows) + 1):
                 label(grid, note, "body", C["muted"] if rows else C["text"]).grid(row=n, column=0, columnspan=4, sticky="w")
         self.tip.show(by, (name, kind), fill, x)
-
-
-    @staticmethod
-    def _i_am_tank(situation: Situation) -> bool:
-        return "Tank" in situation.me.champ.get("tags", ())

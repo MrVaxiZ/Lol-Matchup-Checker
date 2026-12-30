@@ -34,6 +34,12 @@ def current_version() -> str:
     return re.search(pattern, path.read_text(encoding="utf-8")).group(1)
 
 
+def next_version(version: str) -> str:
+    """2.2.14 -> 2.2.15"""
+    start, last = version.rsplit(".", 1)
+    return f"{start}.{int(last) + 1}"
+
+
 def set_version(version: str) -> None:
     for path, pattern in VERSION_FILES.items():
         text = path.read_text(encoding="utf-8")
@@ -55,7 +61,7 @@ def published(tag: str) -> bool:
 def main(argv: list[str]) -> int:
     current = current_version()
     raw = argv[0] if argv else input(
-        f"Current version is {current}. New version (e.g. 2.1.0), or {current} again to finish an unpublished release: ")
+        f"Current version is {current}. New version (e.g. {next_version(current)}), or {current} again to finish an unpublished release: ")
     new = parse(raw)
     if new is None:
         print(f"'{raw}' isn't a version like 2.1.0")

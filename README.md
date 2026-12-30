@@ -100,10 +100,17 @@ your lane opponent locks in. You don't need to type anything.
   crit, healing, shields), and at how you're doing: after three or more kills without dying, items that keep you alive count more,
   Guardian Angel most of all. If all of a tank's usual items protect from the wrong kind of damage, another tank item takes their
   place. How much each of these counts is a judgment, not a measured win rate.
-- **Advice for this game:** a few yellow lines, only if there's something to say and only what's certain from the game: most enemies deal
-  the same kind of damage, someone heals and nobody cuts it (and the cheap part that already does), you still have no boots, or your
-  build is done and an elixir is next. Next to the enemies: who is far ahead, who can survive a kill or block an ability, who deals a lot
-  of true damage, and who can cut your healing. It can be switched off under **⚙ Options**.
+- **Tips for this game:** a small table below the enemies, the most important first. Only what's certain from the game, and only if
+  it says what to do. If there are many, the least important ones are left out.
+  - **Important:** who is far ahead and the cheap part that already protects you, healing that nobody on your team cuts, most enemies
+    dealing the same kind of damage, enemies who buy armor or magic resist against you, and that you still have no boots.
+  - **Useful:** what to sell when your inventory is full, an elixir when your build is done, what to
+    swap a used-up Guardian Angel for until it's ready again (with a full build and enough gold), who loses Mejai's stacks when they die,
+    who can survive a kill or block an ability, whom control wards reveal, who cuts your healing, and Quicksilver Sash against
+    ultimates that hold you in place.
+  - **Info:** just so you know, like who turns really invisible (control wards don't help) or what your team doesn't have.
+  - **Don't want one of them?** Press its **✕** and you'll never see that kind of tip again, in any game. To get it back, open the
+    **garbage bin** under **⚙ Options**. The whole table can be switched off there too.
 - **What you're up against:** one line per enemy, with how much of their damage is physical (AD), magic (AP) and true damage
   (TD, which ignores armor and magic resist), and what else matters: tanky, squishy, heals, shields, stuns, crits.
   - The numbers are averages from many real games of that champion ([LoLalytics](https://lolalytics.com)). The game doesn't show

@@ -72,14 +72,13 @@ def test_update_lets_go_before_the_new_version_starts(monkeypatch, starts):
         if not starts:
             raise OSError
 
-    monkeypatch.setattr(updater, "install", lambda new, exe: log.append("install"))
     monkeypatch.setattr(updater, "start", start)
     monkeypatch.setattr(single, "release", lambda: log.append("release"))
     monkeypatch.setattr(single, "claim", lambda wait_s: log.append("claim"))
     u = types.SimpleNamespace(new="new", exe="exe", release=types.SimpleNamespace(version="9"), _error=lambda m: log.append("error"),
                               app=types.SimpleNamespace(save_everything=lambda: log.append("save"), quit=lambda: log.append("close")))
-    update_gui.Updates._finish(u)
-    assert log == ["install", "save", "release", "start"] + (["close"] if starts else ["claim", "error"])
+    update_gui.Updates._restart(u)  # (the files are swapped already)
+    assert log == ["save", "release", "start"] + (["close"] if starts else ["claim", "error"])
 
 
 @windows

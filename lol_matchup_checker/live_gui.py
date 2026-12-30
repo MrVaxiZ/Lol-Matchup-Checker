@@ -14,6 +14,7 @@ import threading
 import time
 import tkinter as tk
 from dataclasses import dataclass
+from tkinter import font as tkfont
 
 from .data import CHAMP_ALIASES, Lane, champion_slug
 from .live import SPELL_NAMES, Answer, Draft, LiveData, lobby_lane, parse_session
@@ -40,6 +41,7 @@ PHASES = {"Lobby": "in the lobby", "Matchmaking": "in queue", "ReadyCheck": "mat
 
 IN_GAME = ("GameStart", "InProgress", "Reconnect")
 OVER = ("WaitingForStats", "PreEndOfGame", "EndOfGame")
+SMALLEST_PORTRAIT = 42  # in the team strips
 FIRST_TRY_MS = 3000  # after something failed to load. Then twice as long every time, up to 30 s
 ALL_MAXED = 16  # from this level on, there's nothing left to choose
 REACTION_SECONDS = 5  # from seeing a summoner spell used to clicking it in the app
@@ -63,6 +65,12 @@ HELP = {
              "What you already have counts too, and so does a kill streak. "
              "The later the item, the more this decides.\n\nIt follows what everyone buys during the game. "
              "The yellow lines say why an item fits this game.",
+    "tips": "What to do in this game, the most important first. If there are many, the least important ones are left out.\n\n"
+            "Important: can change what you buy right now.\nUseful: good to know before the next fight.\n"
+            "Info: just so you know.\n\n"
+            "✕ throws a tip away: you'll never see that kind of tip again, in any game. Want it back? It's in the garbage bin under "
+            "⚙ Options.",
+    "garbage": "The tips you threw away with ✕ during a game. They're not shown in any game until you bring them back.",
     "spells": "How often players of your champion take these spells, in Emerald and above, also counted separately for the games "
               "against each of these enemies (LoLalytics).\n\nThe suggestion puts together what all enemies change, and looks at "
               "what your lane partner already has. That part is an estimate. The percentages are counted.",
@@ -176,6 +184,7 @@ class LiveState:
         self.timers: dict[tuple[str, str], int] = {}  # (whose, summoner spell) -> when it's back, on the game's clock
         self.advice_tips = tk.BooleanVar(value=bool(live.get("advice_tips", True)))
         self.advice_asked = bool(live.get("advice_asked", False))
+        self.garbage: list[str] = [k for k in live.get("garbage") or [] if isinstance(k, str)]  # kinds of tips you never want to see again
         self.was_behind = False  # the lane opponent was ahead a moment ago
         self.their_damage: tuple | None = None  # (enemies, (share of physical damage, each one's mix)) a moment ago
         self.build_asked = bool(live.get("build_asked", False))
@@ -204,7 +213,7 @@ class LiveState:
                                      "team_tips": self.team_tips.get(), "build_tips": self.build_tips.get(),
                                      "build_asked": self.build_asked, "behind_tips": self.behind_tips.get(),
                                      "behind_asked": self.behind_asked,
-                                     "advice_tips": self.advice_tips.get(), "advice_asked": self.advice_asked,
+                                     "advice_tips": self.advice_tips.get(), "advice_asked": self.advice_asked, "garbage": self.garbage,
                                      "rune_tips": self.rune_tips.get(), "spell_tips": self.spell_tips.get(), "spell_asked": self.spell_asked,
                                      "skill_tips": self.skill_tips.get(), "skill_asked": self.skill_asked,
                                      "rune_asked": self.rune_asked, "rune_import": self.rune_import.get(), "spell_timers": self.spell_timers.get(), "like": self.like, "region": self.region,
@@ -525,7 +534,7 @@ class LiveState:
             enemies = team(game.enemies)
             return Situation(Fighter(me, game.me.items, spells=game.me.spells), game.me.lane or lane or self.lane()[0], team(game.allies),
                              enemies, game.gold, game.seconds, game.me.keystone, self.behind(game), game.me.runes,
-                             self.shown_damage(enemies), streak=game.me.streak, quest_done=game.me.quest_done,
+                             self.shown_damage(enemies), streak=game.me.streak, full=game.me.full, quest_done=game.me.quest_done,
                              normal_boots=not game.me.quest_done and any(i.boots for c in game.me.items if (i := self.builds.items and self.builds.items.by_id.get(c))))
         if draft and draft.me and draft.me.champion in self.builds.champions:
             by_key = self.builds.champions
@@ -560,7 +569,7 @@ class LiveState:
         like = self.like_for(cid)
         build = self.builds.suggest(s, like)
         if build and s.gold is not None and self.advice_tips.get():
-            build.advice, build.watch = tips.to_buy(s, build, self.builds.items), tips.to_watch(s, build, self.builds.items)
+            build.tips = tips.tips(s, build, self.builds.items, self.garbage)
         if build and self.skill_tips.get() and not (self.game and self.game.me and self.game.me.level >= ALL_MAXED):
             enemies = {f.champ["key"]: s.lane if f.lane == s.lane else None for f in s.enemies}
             self.builds.prefetch_played(cid, s.lane, enemies)
@@ -577,6 +586,8 @@ class LiveState:
                             (self.rune_tips, "rune_asked"), (self.spell_tips, "spell_asked"), (self.skill_tips, "skill_asked")):
             if var is switch:
                 setattr(self, asked, True)
+        if not self.spell_timers.get():
+            self.timers.clear()
         self.app.root.attributes("-topmost", self.on_top.get())
         self.save()
         self.import_by_itself()
@@ -771,6 +782,8 @@ class LiveScreen:
         self.right.widget.pack(fill="both", expand=True)
         self.split: bool | None = None
         self.tight = False  # no room for a time next to a summoner spell
+        self.right_height = self.px(460)
+        self.time_fonts: dict[int, tuple] = {}
         self.room, self.narrow = 12, False  # lines of the counter list that fit; little width: leave out what matters least
         self.right.widget.bind("<Configure>", self._resized)
         self._halves(True)
@@ -787,13 +800,13 @@ class LiveScreen:
             self.side.grid_remove()
 
     def _resized(self, event) -> None:
-        room = max(1, (event.height - self.px(92)) // self.px(34))
+        room, self.right_height = max(1, (event.height - self.px(92)) // self.px(34)), event.height
         narrow = event.width < self.px(500)
         old = [self.sig.pop("counters", None)] if room != self.room else []
         if narrow != self.narrow:
             old += [self.sig.pop(part, None) for part in ("results", "counters", "header")]
         self.room, self.narrow, self.tight = room, narrow, event.width < self.px(535)
-        if any(old) or "runes" in self.sig or "build" in self.sig:
+        if any(old) or self.sig.keys() & {"runes", "build", "teams"}:
             self.app.root.after_idle(lambda: self.app.live_screen is self and self.redraw())
 
     def _show_setup(self, on: bool) -> None:
@@ -839,44 +852,54 @@ class LiveScreen:
             strip.grid_columnconfigure(n, weight=1, uniform="five")
         return strip
 
-    def _player(self, strip: Node, n: int, name: str | None, border: str, title: str, title_color: str, spells=(), whose: str = "") -> Node:
+    def time_font(self, width: int) -> tuple:
+        """The biggest one in which a time like 4:07 isn't wider than this: cut off, it would be a wrong time."""
+        if width not in self.time_fonts:
+            family = self.f["cell"][0]
+            sizes = range(self.px(14), 5, -1)  # in pixels: that's what a negative size means
+            self.time_fonts[width] = next(((family, -n, "bold") for n in sizes if tkfont.Font(font=(family, -n, "bold")).measure("0:00") <= width - 2),
+                                          (family, -6, "bold"))
+        return self.time_fonts[width]
+
+    def portrait(self, biggest: int) -> int:
+        """How big the portraits in the team strips can be, so that five of them fit next to their summoner spells."""
+        px = self.px
+        width = self.teams.widget.master.winfo_width()
+        if width <= 1:  # not on the screen yet
+            return SMALLEST_PORTRAIT
+        room = ((width / 2 - px(5) - px(18)) / 5 - px(14)) / 1.5  # (the spells are half as big)
+        return min(biggest, max(SMALLEST_PORTRAIT, int(room * 100 / px(100)) // 4 * 4))
+
+    def _player(self, strip: Node, n: int, name: str | None, border: str, title: str, title_color: str, spells=(), whose: str = "",
+                size: int = SMALLEST_PORTRAIT) -> Node:
         """One of the five: the portrait, the summoner spells and the name. Returns the cell, for the line below.
         whose: the summoner spells can be clicked to time them."""
         cell = Frame(strip, bg=self.C["panel"])
         cell.grid(row=0, column=n, sticky="n")
         top = Frame(cell, bg=self.C["panel"])
         top.pack()
-        self._icon_tile(top, name, self.px(42), self.C[border], self.C["panel"]).pack(side="left")
+        self._icon_tile(top, name, self.px(size), self.C[border], self.C["panel"]).pack(side="left")
         if spells:
             column = Frame(top, bg=self.C["panel"])
             column.pack(side="left", padx=(self.px(3), 0))
+            small = self.px(size // 2)
             for k, spell in enumerate(spells[:2]):
-                spell, size = spell.rstrip("+"), self.px(21)
+                spell = spell.rstrip("+")
                 left = self.s.spell_left(whose, spell) if whose else 0
-                photo = self.app.icons.get(f"spell {spell}", size, grey=bool(left)) or self.app.icons.blank(size)
-                time_ = {"text": clock(left) if left else "", "font": self.f["cell"], "fg": self.C["gold"]}
-                line = Frame(column, bg=self.C["panel"])
-                line.pack(anchor="w", pady=(self.px(2) if k else 0, 0))
-                icon = Label(line, image=photo, bg=self.C["panel"], bd=0, **({**time_, "compound": "center"} if self.tight and left else {}))
-                icon.pack(side="left")
-                parts = [icon]
-                if whose and self.s.spell_timers.get() and not self.tight:  # the room is kept free, so nothing moves when one starts
-                    parts.append(Label(line, bg=self.C["panel"], width=4, anchor="w", bd=0, **time_))
-                    parts[1].pack(side="left", padx=(self.px(3), 0))
+                photo = self.app.icons.get(f"spell {spell}", small, grey=bool(left)) or self.app.icons.blank(small)
+                # the countdown is written on the picture, which keeps its size: so nothing moves when one starts
+                time_ = {"text": clock(left), "font": self.time_font(small), "fg": self.C["gold"], "compound": "center", "width": small, "height": small} if left else {}
+                icon = Label(column, image=photo, bg=self.C["panel"], bd=0, padx=0, pady=0, **time_)
+                icon.pack(anchor="w", pady=(self.px(2) if k else 0, 0))
                 if whose and self.s.can_time(spell):
-                    for part in parts:
-                        part.configure(cursor="hand2")
-                        part.bind("<Button-1>", lambda e, x=spell: self._click_spell(whose, x))
-                        part.bind("<Enter>", lambda e, x=spell: self._explain_spell(e.widget, whose, x))
-                        part.bind("<Leave>", lambda _e: self.tip.hide())
-        title = title if len(title) <= 13 else title[:12] + "…"
+                    icon.configure(cursor="hand2")
+                    icon.bind("<Button-1>", lambda e, x=spell: self._click_spell(whose, x))
+                    icon.bind("<Enter>", lambda e, x=spell: self._explain_spell(e.widget, whose, x))
+                    icon.bind("<Leave>", lambda _e: self.tip.hide())
+        title = title[:12] + "…" if title == name and len(title) > 13 else title
         Label(cell, text=title, font=self.f["small"], fg=self.C[title_color], bg=self.C["panel"]).pack(
-            pady=(self.px(2), 0), padx=(0, self.beside(title, whose)))
+            pady=(self.px(2), 0))
         return cell
-
-    def beside(self, text: str, whose: str) -> int:
-        """What to keep free on the right of a text below a portrait, so it's in the middle of that and not of the times too."""
-        return max(0, min(self.px(33), self.px(108 - 7 * len(text)))) if whose and self.s.spell_timers.get() and not self.tight else 0
 
     def _click_spell(self, whose: str, spell: str) -> None:
         self.tip.hide()
@@ -1023,6 +1046,13 @@ class LiveScreen:
         self.s.save()
         self.redraw()
 
+    def throw_away(self, kind: str) -> None:
+        """Never show this kind of tip again, until it's taken out of the garbage bin under Options."""
+        if kind not in self.s.garbage:
+            self.s.garbage.append(kind)
+            self.s.save()
+        self.redraw()
+
     def keep_behind(self, keep: bool) -> None:
         self.s.behind_asked = True
         self.s.behind_tips.set(keep)
@@ -1167,7 +1197,7 @@ class LiveScreen:
                    ans.counters_loading if ans else False)
         draft_key = None if not s.draft else (tuple((p.champion, p.intent, p.locked, p.lane, p.spells) for p in s.draft.allies + s.draft.enemies),
                                                self.spells_loaded([x for p in s.draft.allies + s.draft.enemies for x in p.spells]),
-                                               enemy, s.chosen_enemy, bool(d and d.ranking))
+                                               enemy, s.chosen_enemy, bool(d and d.ranking), self.portrait(52))
         new_enemy = bool(enemy and enemy != s.shown_enemy and at)
         runes = s.rune_state()
         self._halves(bool(s.draft or enemy))
@@ -1296,6 +1326,7 @@ class LiveScreen:
         enemy = ans.enemy if ans else None
         chances = s.data.lane_chances(d.enemy_ids) if s.data else {}
         ours, theirs = self._team_cards()
+        size = self.portrait(52)
 
         def below(cell: Node, text: str, color: str) -> None:
             Label(cell, text=text, font=f["small"], fg=C[color], bg=C["panel"]).pack()
@@ -1306,8 +1337,8 @@ class LiveScreen:
         for n, p in enumerate(sorted(d.allies, key=lambda p: order.index(p.lane) if p.lane in order else 9)[:5]):
             cid = p.champion or p.intent
             name = s.name(cid) if cid else None
-            cell = self._player(strip, n, name, "gold" if p.me else "panel", name or "picking…", "text" if p.locked else "muted", p.spells)
-            below(cell, "you" if p.me else LANE_LABELS.get(p.lane, ""), "gold" if p.me else "muted")
+            cell = self._player(strip, n, name, "gold" if p.me else "panel", name or "picking…", "text" if p.locked else "muted", p.spells, size=size)
+            below(cell, LANE_LABELS.get(p.lane, ""), "gold" if p.me else "muted")
 
         head = self._team_head(theirs, "Enemy team", "red")
         if d.enemy_ids:
@@ -1320,7 +1351,7 @@ class LiveScreen:
             lanes = chances.get(p.champion) or {}
             best = max(lanes, key=lanes.get) if lanes else None
             hi = bool(name and name == enemy)
-            cell = self._player(strip, n, name, "gold" if hi else "panel", name or "", "text" if name else "muted", p.spells)
+            cell = self._player(strip, n, name, "gold" if hi else "panel", name or "", "text" if name else "muted", p.spells, size=size)
             sure = best and lanes[best] >= 0.9
             below(cell, "your pick" if hi and s.chosen_enemy else "" if not best else LANE_LABELS[best] if sure else
                   f"{LANE_LABELS[best]}? {round(100 * lanes[best])}%", "gold" if hi else "muted")

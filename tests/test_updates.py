@@ -80,6 +80,11 @@ def exe(tmp_path):
     return path
 
 
+@pytest.fixture(autouse=True)
+def no_pauses(monkeypatch):
+    monkeypatch.setattr(updater, "PAUSE_S", 0)
+
+
 def names(exe):
     return sorted(p.name for p in exe.parent.iterdir())
 
@@ -111,6 +116,68 @@ def test_cancel_and_not_a_program(web, exe):
     with pytest.raises(updater.UpdateError, match="Windows program"):
         updater.download(updater.read_release(github(exe=b"<html>")), exe)
     assert names(exe) == [exe.name]
+
+
+@pytest.mark.parametrize("first", [NEW_EXE[:-1], OSError("connection lost"), OSError("timed out")])
+def test_a_download_that_breaks_off_is_tried_again(web, exe, first):
+    asked = web(first, first, NEW_EXE)
+    new = updater.download(updater.read_release(github()), exe)
+    assert len(asked) == 3 and new.read_bytes() == NEW_EXE
+
+
+def test_a_folder_nobody_may_write_to(web, exe, monkeypatch):
+    asked, real = web(NEW_EXE), type(exe).open
+
+    def refuse(self, mode="r", *a, **kw):
+        if "w" in mode:
+            raise FileNotFoundError(2, "No such file or directory")  # what Windows' ransomware protection says
+        return real(self, mode, *a, **kw)
+    monkeypatch.setattr(type(exe), "open", refuse)
+    with pytest.raises(updater.UpdateError, match="Move the app to another folder"):
+        updater.download(updater.read_release(github()), exe)
+    assert not asked  # not after 18 MB
+
+
+def locked(monkeypatch, times):
+    """The virus scanner holds the file for a moment."""
+    real, left = updater.os.replace, [times]
+
+    def replace(a, b):
+        if left[0]:
+            left[0] -= 1
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+        real(a, b)
+    monkeypatch.setattr(updater.os, "replace", replace)
+    monkeypatch.setattr(updater.time, "sleep", lambda _s: None)
+
+
+def test_a_locked_file_is_waited_for(exe, monkeypatch):
+    new = exe.with_name(exe.name + ".new")
+    new.write_bytes(NEW_EXE)
+    locked(monkeypatch, 5)
+    updater.install(new, exe)
+    assert exe.read_bytes() == NEW_EXE
+
+
+def test_a_file_that_stays_locked(exe, monkeypatch):
+    new = exe.with_name(exe.name + ".new")
+    new.write_bytes(NEW_EXE)
+    locked(monkeypatch, 10**9)
+    with pytest.raises(updater.UpdateError, match="virus scanner"):
+        updater.install(new, exe, wait_s=0.01)
+    assert names(exe) == [exe.name] and exe.read_bytes() == b"MZ old version"
+
+
+def test_everything_is_loaded_before_the_swap(exe, monkeypatch):
+    """Afterwards the app can't read its own code any more: it's in the .exe that was just replaced."""
+    import sys
+    new, loaded = exe.with_name(exe.name + ".new"), []
+    new.write_bytes(NEW_EXE)
+    for name in ("lol_matchup_checker.excel", "webbrowser"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setattr(updater, "_move", lambda *a: loaded.append({"lol_matchup_checker.excel", "webbrowser", "subprocess"} <= set(sys.modules)))
+    updater.install(new, exe)
+    assert loaded == [True, True]
 
 
 def test_failed_swap_puts_the_old_one_back(exe):
@@ -196,6 +263,28 @@ def test_no_restart_in_the_middle_of_champ_select(updates):
     u.app.live.draft = None
     u.app.tick()
     assert u.log[-1] == "restart"
+
+
+def test_installing_and_what_went_wrong(monkeypatch, exe, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "data"))
+    log = []
+    monkeypatch.setattr(update_gui.Updates, "_hide", lambda self: None)
+    monkeypatch.setattr(update_gui.Updates, "_show_installing", lambda self: log.append("installing"))
+    monkeypatch.setattr(update_gui.Updates, "_restart", lambda self: log.append("restart"))
+    monkeypatch.setattr(update_gui.Updates, "_error", lambda self, text: log.append(text))
+    monkeypatch.setattr(update_gui.threading, "Thread", lambda target, daemon: types.SimpleNamespace(start=target))
+    monkeypatch.setattr(updater, "LOCKED_S", 0)
+    u = update_gui.Updates(FakeApp())
+    u.app.events = types.SimpleNamespace(put=lambda e: u.handle(e[1], e[2]))
+    u.release, u.exe, u.new, u.state = RELEASE, exe, exe.with_name(exe.name + ".new"), "ready"
+    u.new.write_bytes(NEW_EXE)
+    u._tick()
+    assert log == ["installing", "restart"] and exe.read_bytes() == NEW_EXE
+    u.state = "ready"  # and now there's no new file
+    u._tick()
+    assert "Couldn't replace" in log[-1] and u.state == "failed"
+    written = (tmp_path / "data" / "lol-matchup-checker" / "errors.txt").read_text(encoding="utf-8")
+    assert "to 2.1.6" in written and "Couldn't replace" in written
 
 
 @pytest.mark.parametrize("phase", ["GameStart", "InProgress", "Reconnect"])

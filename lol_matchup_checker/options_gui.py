@@ -7,6 +7,7 @@ from collections.abc import Callable
 
 from . import __version__
 from .gui import C, FlatButton
+from .tips import KINDS
 from .window import fit, monitors, on_screen
 
 
@@ -35,11 +36,74 @@ class Switch(tk.Canvas):
         self.create_oval(x + gap, gap, x + h - 1 - gap, h - 1 - gap, fill=knob, outline="")
 
 
+def help_mark(window, parent, key: str) -> tk.Canvas:
+    from .live_gui import HelpTip  # (that one needs this module)
+    return HelpTip(window, parent, key, parent.cget("bg")).w
+
+
+def thrown_away(s) -> list[str]:
+    """The kinds of tips in the garbage bin. (A newer version may have saved some that this one doesn't know.)"""
+    return [kind for kind in s.garbage if kind in KINDS]
+
+
+class GarbageBin:
+    """The tips you threw away, each with a button to get it back."""
+
+    def __init__(self, options: OptionsWindow):
+        self.options, self.s, self.f, self.px = options, options.s, options.f, options.px
+        px = self.px
+        self.top = top = tk.Toplevel(options.top, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["gold_dim"], highlightcolor=C["gold_dim"])
+        top.withdraw()
+        top.title("Garbage bin")
+        top.transient(options.top)
+        top.resizable(False, False)
+        top.bind("<Escape>", lambda _e: self.close())
+        options._text(top, "Garbage bin", "h1").pack(anchor="w", padx=px(20), pady=(px(16), 0))
+        options._text(top, "These tips aren't shown in any game.", "small", "muted").pack(anchor="w", padx=px(20), pady=(0, px(8)))
+        self.list = tk.Frame(top, bg=C["panel"])
+        self.list.pack(fill="x", padx=px(20))
+        bottom = tk.Frame(top, bg=C["panel"])
+        bottom.pack(fill="x", padx=px(20), pady=px(16))
+        FlatButton(bottom, "Done", self.close, bg=C["gold"], fg="#10151a", hover="#e0c48a", font=self.f["btn"], padx=px(22)).pack(side="right")
+        if len(thrown_away(self.s)) > 1:
+            FlatButton(bottom, "Bring all back", lambda: self.bring_back(*thrown_away(self.s)), font=self.f["body"], padx=px(12)).pack(side="left")
+        self.rows: dict[str, tk.Frame] = {}
+        for kind in thrown_away(self.s):
+            self.rows[kind] = row = tk.Frame(self.list, bg=C["card"])
+            row.pack(fill="x", pady=(0, px(2)))
+            options._text(row, KINDS[kind]).pack(side="left", padx=(px(12), px(28)), pady=px(5))
+            FlatButton(row, "Bring back", lambda k=kind: self.bring_back(k), bg=C["card"], fg=C["gold"], hover=C["hover"],
+                       font=self.f["body"], padx=px(12), pady=px(5)).pack(side="right")
+        top.update_idletasks()
+        size, over = (top.winfo_reqwidth(), top.winfo_reqheight()), options.top
+        x = over.winfo_rootx() + (over.winfo_width() - size[0]) // 2
+        y = over.winfo_rooty() + (over.winfo_height() - size[1]) // 3
+        x, y = fit(x, y, size, on_screen(over), monitors(over))
+        top.geometry(f"+{x}+{y}")
+        top.deiconify()
+        top.focus_set()
+
+    def bring_back(self, *kinds: str) -> None:
+        self.s.garbage = [k for k in self.s.garbage if k not in kinds]
+        self.s.save()
+        for kind in kinds:
+            self.rows.pop(kind).destroy()
+        self.options.refresh()
+        self.options._redraw()
+        if not self.rows:
+            self.close()
+
+    def close(self) -> None:
+        self.top.destroy()
+        if self.options.top.winfo_exists():
+            self.options.top.focus_set()
+
+
 class OptionsWindow:
     def __init__(self, app):
         self.app, self.s, self.f, self.px = app, app.live, app.f, app.px
         px, root = app.px, app.root
-        self.top = top = tk.Toplevel(root, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["gold_dim"])
+        self.top = top = tk.Toplevel(root, bg=C["panel"], highlightthickness=px(1), highlightbackground=C["gold_dim"], highlightcolor=C["gold_dim"])
         top.withdraw()  # until it's complete and in its place
         top.title("Options")
         top.transient(root)
@@ -59,7 +123,7 @@ class OptionsWindow:
                                ("Which skill to max first", s.skill_tips),
                                ("Always import those runes into League", s.rune_import),
                                ("Items during the game", s.build_tips), ("Safer items when you're behind", s.behind_tips),
-                               ("Advice for the running game", s.advice_tips),
+                               ("Tips for the running game", s.advice_tips),
                                ("Timer when you click a summoner spell", s.spell_timers)):
                 self._switch(left, label, var, lambda v=var: self._changed(v))
         self._section(left, "Window")
@@ -79,6 +143,13 @@ class OptionsWindow:
             for champ in pool[:10]:
                 button = self._choice(right, champ["name"], "", lambda b, c=champ: screen.like_menu(b, c, self.refresh), champ["name"])
                 self.likes.append((champ, button))
+        if s:
+            self._section(right, "Garbage bin")
+            row = self._row(right)
+            self._text(row, "Tips you threw away").pack(side="left")
+            help_mark(self, row, "garbage").pack(side="left", padx=(px(6), px(28)))
+            self.bin = FlatButton(row, "", self._open_bin, font=self.f["body"], padx=px(10), pady=px(4))
+            self.bin.pack(side="right")
         bottom = tk.Frame(top, bg=C["panel"])
         bottom.pack(fill="x", padx=px(20), pady=px(16))
         FlatButton(bottom, "Done", top.destroy, bg=C["gold"], fg="#10151a", hover="#e0c48a", font=self.f["btn"], padx=px(22)).pack(side="right")
@@ -140,6 +211,13 @@ class OptionsWindow:
             mark = self.app.icons.badge(self.s.status_of(champ["key"]), self.px(16))
             name = self.s.like_for(champ["key"])[1] or "All pros"
             button.configure(text=f"  {name}  ▾" if mark else f"{name}  ▾", image=mark or "", compound="left")
+        if self.s:
+            many = len(thrown_away(self.s))
+            self.bin.configure(text=f"Open ({many})" if many else "Empty", fg=C["text" if many else "muted"])
+
+    def _open_bin(self) -> None:
+        if thrown_away(self.s):
+            GarbageBin(self)
 
     def _look_for_updates(self) -> None:
         self.update_btn.configure(text="Checking…")

@@ -5,13 +5,14 @@ import io
 import random
 import time
 from dataclasses import replace
+from tkinter import font as tkfont
 from types import SimpleNamespace
 
 import pytest
 
 tk = pytest.importorskip("tkinter")
 
-from fake_builds import CHAMPIONS, FakeDeepLol, game_data, page, with_builds  # noqa: E402
+from fake_builds import CHAMPIONS, ITEM, FakeDeepLol, game_data, page, with_builds  # noqa: E402
 from fake_league_client import session  # noqa: E402
 from fake_ugg import make_fetch  # noqa: E402
 from lol_matchup_checker import gui, ingame, lcu, live_gui, update_gui  # noqa: E402
@@ -152,6 +153,8 @@ def test_random_changes_end_up_like_drawn_from_scratch(root):
 @pytest.fixture(scope="module")
 def app(root, tmp_path_factory):
     from PIL import Image
+    for left_over in root.winfo_children():  # of the tests above, or they'd take up room
+        left_over.destroy()
     tmp_path, monkeypatch = tmp_path_factory.mktemp("app"), pytest.MonkeyPatch()
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setenv("LMC_LOCKFILE", str(tmp_path / "none"))
@@ -278,6 +281,8 @@ def test_every_change_looks_like_drawn_from_scratch(app):
         lambda: setattr(s, "build_asked", not s.build_asked), lambda: setattr(s, "rune_asked", not s.rune_asked),
         lambda: setattr(s, "behind_asked", not s.behind_asked), lambda: setattr(s, "advice_asked", not s.advice_asked), lambda: setattr(s, "ban_asked", not s.ban_asked),
         lambda: s.pool(s.lane()[0]).reverse(),
+        lambda: s.garbage.append("healing"), lambda: s.garbage.append("boots"), s.garbage.clear, lambda: in_game(app, 900, seconds=720, items=("Boots",)),
+        lambda: in_game(app, 900, seconds=720),
         *(lambda state=state: setattr(s, "importing", live_gui.Import(state, (s.runes_now().advice.page.perks if ready_page() else ()), (3, "Old")))
           for state in ("", "busy", "done", "full", "failed")),
     ]
@@ -293,7 +298,7 @@ def test_every_change_looks_like_drawn_from_scratch(app):
             time.sleep(0.02)
     settle(app, lambda: not [f for f in s.data._jobs.values() if not f.done()], 20)
     rnd, seen = random.Random(3), set()
-    for _ in range(130):
+    for _ in range(150):
         change = rnd.choice(settings)
         change()
         for _ in range(3):
@@ -313,6 +318,7 @@ def test_every_change_looks_like_drawn_from_scratch(app):
             assert not difference(patched[name], fresh[name]), (name, s.phase)
         seen.add(screen.title_lbl.cget("text"))
     assert seen == {"Live", "Champ select", "Runes", "In game"}
+    s.garbage.clear()
 
 
 def test_their_damage_is_remembered_during_a_game(app):
@@ -678,3 +684,144 @@ def test_two_of_the_same_champion(app):
     finally:
         s.spell_timers.set(False)
         s.timers.clear()
+
+
+def tips_table(app) -> list[list[str]]:
+    """What's written in each row, without the X."""
+    if not crosses(app):
+        return []
+    rows: dict[int, list[str]] = {}
+    for cell in sorted(crosses(app)[0].master.master.winfo_children(), key=lambda c: int(c.grid_info()["column"])):
+        texts = [w for w in everything(cell) if isinstance(w, tk.Label) and w.cget("text") not in ("", "✕")]
+        rows.setdefault(int(cell.grid_info()["row"]), []).extend(w.cget("text") for w in sorted(texts, key=lambda w: w.winfo_rooty()))
+    return [rows[r] for r in sorted(rows)]
+
+
+def crosses(app) -> list[tk.Widget]:
+    return sorted((w for w in everything(app.live_screen.right.widget) if isinstance(w, tk.Label) and w.cget("text") == "✕"), key=lambda w: w.winfo_rooty())
+
+
+def test_throw_a_tip_away_and_get_it_back(app, monkeypatch):
+    from lol_matchup_checker.options_gui import GarbageBin, OptionsWindow
+    ready_in_game(app)
+    s, screen, now = app.live, app.live_screen, [1000.0]
+    monkeypatch.setattr("lol_matchup_checker.build_gui.time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(s, "advice_asked", True)
+    monkeypatch.setattr(s, "garbage", [])
+    monkeypatch.setattr(app.live_screen, "right_height", app.px(700))
+
+    def draw():
+        in_game(app, 300, items=("Doran's Shield",), seconds=720)
+        s.game.enemies[2].champion, s.game.enemies[4].champion = "shaco", "evelynn"
+        screen.redraw()
+        app.root.update()
+    draw()
+    before = tips_table(app)
+    assert [r[0] for r in before if r[0] in ("Important", "Useful", "Info")] == ["Important", "Useful", "Info"]  # each once, in this order
+    boots = next(n for n, r in enumerate(before) if "no boots yet" in " ".join(r))
+    crosses(app)[boots].event_generate("<Button-1>")
+    app.root.update()
+    after = tips_table(app)
+    assert len(after) == len(before) - 1 and "no boots yet" not in str(after) and s.garbage == ["boots"]
+    crosses(app)[0].event_generate("<Button-1>")  # a double click doesn't throw away the one that took its place
+    app.root.update()
+    assert tips_table(app) == after
+    assert app.settings.data["live"]["garbage"] == ["boots"]  # saved: it's the same in the next game
+    draw()
+    assert tips_table(app) == after
+    now[0] += 5
+    while crosses(app):
+        crosses(app)[0].event_generate("<Button-1>")
+        app.root.update()
+        now[0] += 5
+    assert len(s.garbage) >= len(before)
+    assert "Tips" not in [w.cget("text") for w in everything(screen.right.widget) if isinstance(w, tk.Label)]
+
+    s.garbage.append("something from a newer version")
+    window = OptionsWindow(app)
+    many = len(s.garbage) - 1
+    assert window.bin.cget("text") == f"Open ({many})"
+    garbage = GarbageBin(window)
+    assert len(garbage.rows) == many
+    garbage.bring_back("boots")
+    app.root.update()
+    assert "no boots yet" in str(tips_table(app)) and "boots" not in s.garbage and window.bin.cget("text") == f"Open ({many - 1})"
+    garbage.bring_back(*list(garbage.rows))
+    app.root.update()
+    assert tips_table(app) == before and not garbage.top.winfo_exists() and window.bin.cget("text") == "Empty"
+    assert s.garbage == ["something from a newer version"]
+    window.top.destroy()
+
+
+def test_the_tips_fit_below_the_enemies(app, monkeypatch):
+    """However many there are, in every size of the window: nothing is cut off at the bottom."""
+    ready_in_game(app)
+    s, screen = app.live, app.live_screen
+    was = app.root.geometry()
+    app.root.minsize(1, 1)
+    monkeypatch.setattr(s, "garbage", [])
+    seen = set()
+    try:
+        for size in ("960x680", "1100x760", "1180x800", "1280x1000"):
+            app.root.geometry(size)
+            for asked in (True, False):
+                monkeypatch.setattr(s, "advice_asked", asked)
+                monkeypatch.setattr(s, "build_asked", True)
+                in_game(app, 700, items=("Doran's Shield",), seconds=720)
+                for p, champion, items in zip(s.game.enemies, ("malzahar", "evelynn", "ahri", "akali", "soraka"),
+                                              (["Mejai's Soulstealer"], ["Zhonya's Hourglass"], ["Banshee's Veil"], [], [])):
+                    p.champion, p.items = champion, [ITEM[i] for i in items]
+                s.game.me.full = True
+                for _ in range(4):
+                    app.root.update()
+                    screen.redraw()
+                card, rows = screen.right.widget, crosses(app)
+                seen.add(len(rows))
+                assert rows and all(w.winfo_rooty() + w.winfo_reqheight() <= card.winfo_rooty() + card.winfo_height() for w in rows), size
+                question = "These are tips for this game." in [w.cget("text") for w in everything(card) if isinstance(w, tk.Label)]
+                assert not question if asked else question or size == "960x680"
+    finally:
+        app.root.geometry(was)
+        app.root.update()
+    assert len(seen) > 1 and max(seen) <= 6
+
+
+def test_portraits_fill_the_team_strips(app, monkeypatch):
+    """As big as five of them fit, the countdowns included. The gold border says which one is you."""
+    s, screen = app.live, app.live_screen
+    ready_in_game(app)
+    was = app.root.geometry()
+    app.root.minsize(1, 1)
+    sizes = {}
+    try:
+        settle(app, lambda: s.builds.prefetch_cooldowns() or s.builds.cooldowns)
+        for size in ("960x680", "1180x800"):
+            app.root.geometry(size)
+            heights = set()
+            for timers in (False, True):
+                s.spell_timers.set(timers)
+                s.option_changed(s.spell_timers)  # (switched off, the running ones are gone too)
+                in_game(app, 300, seconds=555)
+                if timers:
+                    s.click_spell("enemy Zed", "SummonerFlash")
+                for _ in range(4):
+                    app.root.update()
+                    screen.redraw()
+                labels = [w for w in everything(screen.teams.widget) if isinstance(w, tk.Label)]
+                assert "you" not in [w.cget("text") for w in labels]
+                heights.add(screen.teams.widget.winfo_height())
+                for card in screen.teams.widget.winfo_children():
+                    strip = card.winfo_children()[-1] if len(card.winfo_children()[-1].winfo_children()) == 5 else card.winfo_children()[0]
+                    assert all(c.winfo_reqwidth() <= strip.winfo_width() / 5 for c in strip.winfo_children()), size
+                clocks = [w for w in labels if ":" in w.cget("text") and w.cget("image")]
+                assert len(clocks) == timers
+                for w in clocks:  # a time that's cut off would be a wrong one
+                    assert tkfont.Font(font=w.cget("font")).measure(w.cget("text")) <= w.winfo_width()
+            assert len(heights) == 1  # nothing below moves when a timer starts
+            sizes[size] = screen.portrait(60)
+    finally:
+        s.spell_timers.set(False)
+        s.timers.clear()
+        app.root.geometry(was)
+        app.root.update()
+    assert 42 < sizes["960x680"] < sizes["1180x800"] == 60

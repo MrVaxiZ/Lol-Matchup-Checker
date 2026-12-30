@@ -98,6 +98,8 @@ class Item:
     deals: frozenset[str]  # see _deals
     boots: bool
     finished: bool
+    sell: int = 0  # gold you get back
+    at_risk: tuple[int, int] = (0, 0)  # stacks lost with every death, and the ability power of each (Mejai's)
 
     @property
     def tanky(self) -> bool:
@@ -139,6 +141,12 @@ def _does(text: str, passives: set[str]) -> set[str]:
     if passives & {"Giant Slayer", "Mist's Edge", "Torment"}:  # Dominik's, Ruined King, Liandry's
         out.add("beats_health")
     return out
+
+
+def _at_risk(text: str) -> tuple[int, int]:
+    plain = " ".join(re.sub(r"<[^>]+>", " ", text).split())
+    lost, each = re.search(r"(\d+) Glory is lost on death", plain), re.search(r"Gain (\d+) Ability Power per Glory", plain)
+    return (int(lost[1]), int(each[1])) if lost and each else (0, 0)
 
 
 def _deals(text: str) -> frozenset[str]:
@@ -193,7 +201,8 @@ class Items:
                 cid, clean(v["name"]), int(gold.get("total", 0)), int(gold.get("base", 0)), parts, tags, frozenset(groups),
                 tuple(float(s.get(k, 0)) for k in ("FlatPhysicalDamageMod", "FlatMagicDamageMod", "FlatArmorMod",
                                                    "FlatSpellBlockMod", "FlatHPPoolMod")),
-                frozenset(does), frozenset() if "Consumable" in tags else _deals(text.split("</stats>")[-1]), boots, finished)
+                frozenset(does), frozenset() if "Consumable" in tags else _deals(text.split("</stats>")[-1]), boots, finished,
+                int(gold.get("sell", 0)), _at_risk(text))
         self.by_name = {}
         for i in self.by_id.values():  # a name can be there twice; the buyable one counts
             if i.name not in self.by_name or i.finished:
@@ -424,6 +433,7 @@ class Situation:
     streak: int = 0  # your kills since you last died
     quest_done: bool = False  # bot lane: your boots have a slot of their own. Maybe it's not known which ones they are
     normal_boots: bool = False  # you have boots (of any kind) in a normal slot
+    full: bool = False  # there's something in each of your six item slots
 
 
 @dataclass
@@ -850,8 +860,8 @@ class Build:
     missing_gold: int | None = None
     buy_now: list[Item] = field(default_factory=list)
     behind: Behind | None = None  # the next items are for catching up with this opponent
-    advice: list = field(default_factory=list)  # tips.py: what else to buy
-    watch: list = field(default_factory=list)  # and what to watch out for
+    instead: Item | None = None  # everything's built: the best item that could take Guardian Angel's place for a while
+    tips: list = field(default_factory=list)  # tips.py: what else to buy, and what to do about the enemies
     usual: list[Item] = field(default_factory=list)  # behind: what you'd build next if you weren't
     skills: spells.Skills | None = None  # which skill to max first
     left_out: tuple[Item, str] | None = None  # what the player or the pros usually build, and why you shouldn't now
@@ -1085,6 +1095,18 @@ def suggest(s: Situation, items: Items, pro: list[ProGame], overview: Overview |
                 return item, pointless.get(cid) or why
         return None
 
+    def instead_of_guardian_angel() -> Item | None:
+        nonlocal rows
+        everything = rows
+        rows = [r for r in rows if r.item.name != "Guardian Angel"]
+        if len(rows) == len(everything) or len(everything) < slots or not all(r.owned for r in everything):
+            return None
+        judge()
+        choice = [c for c in usual if not items.by_id[c].boots and c not in pointless and items.by_id[c].name != "Guardian Angel" and not excluded(c)]
+        best = max(choice, key=lambda c: score(c, 5), default=None)
+        rows = everything
+        return items.by_id[best] if best else None
+
     todo = [r for r in rows if not r.owned]
     if todo and started:  # nearly done with a later one: finish that first
         left = {r.item.id: items.cost(r.item.id, list(s.me.items)) for r in todo}
@@ -1098,6 +1120,8 @@ def suggest(s: Situation, items: Items, pro: list[ProGame], overview: Overview |
     build.next = next((r.item for r in rows if not r.owned), None)
     if build.next:
         build.left_out = left_out()
+    else:
+        build.instead = instead_of_guardian_angel()
     if b:
         normal = suggest(replace(s, behind=None), items, pro, overview, role_share, core=core, like=like, overview_keystone=overview_keystone)
         build.usual = [r.item for r in normal.rows if not r.owned]

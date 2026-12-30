@@ -39,6 +39,7 @@ class GamePlayer:
     runes: tuple[int, ...] = ()  # all of them, only known for you
     streak: int = 0  # kills since the last death, only worked out for you
     earned: int = 0  # gold from minions, kills and assists, roughly (the game only shows your own gold)
+    full: bool = False  # all six item slots are taken, only worked out for you
     quest_done: bool = False  # bot lane: the boots are in a slot of their own (QuestBoots)
 
 
@@ -124,7 +125,8 @@ def read_game(raw) -> Game | None:
                                                             if (t := (p.get("runes") or {}).get(k)) and t.get("id")),
                                                       mine if ids & {p.get("riotId"), p.get("summonerName")} else (),
                                                       _streak(raw, p) if ids & {p.get("riotId"), p.get("summonerName")} else 0,
-                                                      _earned(p.get("scores")))))
+                                                      _earned(p.get("scores")),
+                                                      bool(ids & {p.get("riotId"), p.get("summonerName")}) and set(range(6)) <= {i.get("slot") for i in p.get("items") or []})))
         team = next(t for t, p in players if p.me)
         return Game([p for t, p in players if t == team], [p for t, p in players if t != team],
                     int(active.get("currentGold") or 0), float(info.get("gameTime") or 0), time.monotonic(),

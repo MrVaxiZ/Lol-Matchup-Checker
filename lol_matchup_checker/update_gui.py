@@ -15,7 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import __version__, single, updater
-from .gui import C, FlatButton
+from .gui import C, FlatButton, note_error
 
 CHECK_AFTER_MS = 1500  # after the window is up, so it doesn't slow the start down
 CHECK_EVERY_MS = 15 * 60_000  # the app can be open all day (GitHub allows 60 questions an hour)
@@ -30,7 +30,8 @@ class Updates:
         self.release: updater.Release | None = None
         self.exe = Path(sys.executable)
         self.card: tk.Frame | None = None
-        self.state = "idle"  # idle, waiting (to be shown), offer, downloading, ready (to restart), failed (to be shown), error
+        self.state = "idle"  # idle, waiting (to be shown), offer, downloading, ready (to install), installing,
+        # installed (to restart), failed (to be shown), error
         self.problem = ""
         self.turn = 0  # only the latest _tick goes on
         self.cancel = threading.Event()
@@ -113,8 +114,12 @@ class Updates:
                 return
             self.new, self.state = value, "ready"
             self._tick()
-        elif what == "failed" and self.state == "downloading":
+        elif what == "installed" and self.state == "installing":
+            self.state = "installed"
+            self._tick()
+        elif what == "failed" and self.state in ("downloading", "installing"):
             self.problem, self.state = value, "failed"
+            note_error(updater.UpdateError, updater.UpdateError(f"update from {__version__} to {self.release.version}, {self.exe}: {value}"), None)
             self._tick()
 
     def busy(self) -> bool:
@@ -147,11 +152,15 @@ class Updates:
             if not busy:
                 return self._finish()
             self._hide()  # downloaded, but don't restart in the middle of champ select or a game
+        elif self.state == "installed":
+            if not busy:
+                return self._restart()
+            self._hide()
         elif self.state == "failed":
             if not busy:
                 return self._error(self.problem)
             self._hide()
-        if self.state in ("waiting", "offer", "downloading", "ready", "failed"):
+        if self.state in ("waiting", "offer", "downloading", "ready", "installed", "failed"):
             self.app.root.after(TICK_MS, lambda: turn == self.turn and self._tick())
 
     def skip(self) -> None:
@@ -193,10 +202,18 @@ class Updates:
         threading.Thread(target=work, daemon=True).start()
 
     def _finish(self) -> None:
-        try:
-            updater.install(self.new, self.exe)
-        except updater.UpdateError as exc:
-            return self._error(str(exc))
+        self.state = "installing"
+        self._show_installing()
+
+        def work() -> None:  # it may have to wait for a virus scanner
+            try:
+                updater.install(self.new, self.exe)
+                self.app.events.put(("update", "installed", None))
+            except Exception as exc:  # noqa: BLE001
+                self.app.events.put(("update", "failed", str(exc) or type(exc).__name__))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _restart(self) -> None:
         self.app.save_everything()  # the new version reads it when it starts
         single.release()  # or the new version would see this one still closing, and close itself
         try:
@@ -270,6 +287,9 @@ class Updates:
         track.pack(anchor="w", pady=(px(12), 0))
         self.bar = tk.Frame(track, bg=C["gold"])
         self._buttons(box, ("Cancel", self.close, "normal"))
+
+    def _show_installing(self) -> None:
+        self._text(self._new_card(f"Updating to {self.release.version}"), "Installing… The app restarts in a moment.")
 
     def _error(self, message: str) -> None:
         self.state = "error"
