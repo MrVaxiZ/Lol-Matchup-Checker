@@ -1,6 +1,6 @@
 """Uploads the .exe to VirusTotal and writes a Markdown line for the release notes.
 
-    VT_API_KEY=... python packaging/virustotal_scan.py dist/LoL-Matchup-Checker.exe --out virustotal.md
+    VT_API_KEY=... python packaging/virustotal_scan.py dist/Peel.exe --out virustotal.md
 
 Used by .github/workflows/build-exe.yml. Waits up to --wait seconds for the scan to finish; if it
 takes longer, the line just links to the scan page. Never fails the build: if anything goes wrong

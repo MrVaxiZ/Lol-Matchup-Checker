@@ -1,4 +1,4 @@
-# Builds "LoL-Matchup-Checker.exe" on Windows and publishes a GitHub release.
+# Builds "Peel.exe" on Windows and publishes a GitHub release.
 # - Run release.cmd (or push a tag like v2.1.0): builds the exe, scans it on VirusTotal, writes the
 #   release notes (download section + scan result + what changed + checksum) and publishes the release.
 #   The README's download link always points at the newest release.
@@ -34,40 +34,42 @@ jobs:
           python -m pip install -r requirements.txt
 
       - name: Build
-        run: python -m PyInstaller --noconfirm --clean --distpath dist --workpath build packaging/LoLMatchupChecker.spec
+        run: python -m PyInstaller --noconfirm --clean --distpath dist --workpath build packaging/Peel.spec
 
       - name: Self-test
         shell: pwsh
         run: |
-          Start-Process -Wait -FilePath "dist\LoL Matchup Checker.exe" -ArgumentList "--selftest"
+          Start-Process -Wait -FilePath "dist\Peel.exe" -ArgumentList "--selftest"
           Get-Content dist\selftest.txt
           if (-not (Select-String -Path dist\selftest.txt -Pattern "ALL OK" -Quiet)) { exit 1 }
 
-      - name: Rename for download
+      - name: The same file under the app's former name (versions from before the new name only find an update called that)
         shell: pwsh
-        run: Copy-Item "dist\LoL Matchup Checker.exe" "dist\LoL-Matchup-Checker.exe"
+        run: Copy-Item "dist\Peel.exe" "dist\LoL-Matchup-Checker.exe"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: LoL-Matchup-Checker
-          path: dist/LoL-Matchup-Checker.exe
+          name: Peel
+          path: dist/Peel.exe
 
       - name: VirusTotal scan
         if: startsWith(github.ref, 'refs/tags/') && env.VT_API_KEY != ''
         continue-on-error: true  # a VirusTotal problem must never block a release
         timeout-minutes: 20
-        run: python packaging/virustotal_scan.py dist/LoL-Matchup-Checker.exe --out virustotal.md --wait 900
+        run: python packaging/virustotal_scan.py dist/Peel.exe --out virustotal.md --wait 900
 
       - name: Write release notes
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
-        run: tr -d "\r" < packaging/release_notes.sh | bash -s -- "${GITHUB_REF_NAME}" dist/LoL-Matchup-Checker.exe > release_notes.md
+        run: tr -d "\r" < packaging/release_notes.sh | bash -s -- "${GITHUB_REF_NAME}" dist/Peel.exe > release_notes.md
 
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v3
         with:
-          name: LoL Matchup Checker ${{ github.ref_name }}
+          name: Peel ${{ github.ref_name }}
           body_path: release_notes.md
-          files: dist/LoL-Matchup-Checker.exe
+          files: |
+            dist/Peel.exe
+            dist/LoL-Matchup-Checker.exe
           make_latest: true

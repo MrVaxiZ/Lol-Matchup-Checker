@@ -386,7 +386,7 @@ def test_options_window(app):
     window = OptionsWindow(app)
     app.root.update()
     switches = [w for w in everything(window.top) if isinstance(w, Switch)]
-    assert len(switches) == 14 and [c["name"] for c, _b in window.likes] == s.pool(s.lane()[0])
+    assert len(switches) == 15 and [c["name"] for c, _b in window.likes] == s.pool(s.lane()[0])
     switches[0].event_generate("<Button-1>")
     app.root.update()
     assert not s.ban_tips.get() and s.ban_asked and app.settings.data["live"]["ban_tips"] is False  # saved, and no need to ask
@@ -438,7 +438,7 @@ def test_runes_go_into_league(app, tmp_path):
         assert not client.writes  # never without being asked
         click("Import into League")
         page = s.rune_state().advice.page
-        assert client.pages[-1]["name"] == "LMC Darius" and tuple(client.pages[-1]["selectedPerkIds"]) == page.perks and len(page.perks) == 9
+        assert client.pages[-1]["name"] == "Peel Darius" and tuple(client.pages[-1]["selectedPerkIds"]) == page.perks and len(page.perks) == 9
         assert "✓  In League" in shown() and "Import into League" not in shown()
 
         client.pages, client.writes = [], []
@@ -451,7 +451,7 @@ def test_runes_go_into_league(app, tmp_path):
         assert not client.writes
         champ_select(app, LOCKED)
         news()
-        assert [p["name"] for p in client.pages] == ["LMC Darius"] and "✓  In League" in shown()
+        assert [p["name"] for p in client.pages] == ["Peel Darius"] and "✓  In League" in shown()
         client.writes = []
         champ_select(app, LOCKED, (266, 0, 0, 0, 0))
         news()
@@ -466,7 +466,7 @@ def test_runes_go_into_league(app, tmp_path):
         news()
         assert not client.writes and any("Replace \"My own\"?" in t for t in shown())
         click("Replace it")
-        assert [p["name"] for p in client.pages] == ["LMC Darius"]
+        assert [p["name"] for p in client.pages] == ["Peel Darius"]
         client.stop()
         s.handle("phase", "GameStart", 0.0)
         news()

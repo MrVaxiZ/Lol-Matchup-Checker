@@ -26,11 +26,17 @@ def names(client):
 def test_new_page(client):
     client.pages = [rune_page(50, "Preset", deletable=False), rune_page(1, "Mine", current=True)]
     pages.put(client.http, "Darius", (8000, 8400), PERKS)
-    assert names(client) == ["Preset", "Mine", "LMC Darius"]
+    assert names(client) == ["Preset", "Mine", "Peel Darius"]
     made = client.pages[-1]
     assert (made["primaryStyleId"], made["subStyleId"], made["selectedPerkIds"], made["current"]) == (8000, 8400, PERKS, True)
     pages.put(client.http, "Garen", (8000, 8400), PERKS)  # takes the place of our own one, though all are in use now
-    assert names(client) == ["Preset", "Mine", "LMC Garen"]
+    assert names(client) == ["Preset", "Mine", "Peel Garen"]
+
+
+def test_a_page_with_the_former_name_is_ours_too(client):
+    client.pages = [rune_page(1, "LMC Darius"), rune_page(2, "Mine", current=True)]
+    pages.put(client.http, "Garen", (8000, 8400), PERKS)
+    assert names(client) == ["Mine", "Peel Garen"]
 
 
 def test_no_room_asks_first(client):
@@ -39,7 +45,7 @@ def test_no_room_asks_first(client):
         pages.put(client.http, "Darius", (8000, 8400), PERKS)
     assert e.value.page == (1, "Old") and not client.writes  # not the one in use, and nothing was touched
     pages.put(client.http, "Darius", (8000, 8400), PERKS, replace=1)
-    assert names(client) == ["Now", "LMC Darius"]
+    assert names(client) == ["Now", "Peel Darius"]
 
 
 def test_refused_page_brings_yours_back(client):

@@ -13,9 +13,10 @@ import threading
 import time
 from collections.abc import Callable
 
-MUTEX = "Local\\MrVaxiZ.LoLMatchupChecker"  # Local: one per logged-in Windows user
+MUTEX = "Local\\MrVaxiZ.LoLMatchupChecker"  # Local: one per logged-in Windows user. (Still the former name, so older versions count too)
 SHOW = "Local\\MrVaxiZ.LoLMatchupChecker.Show"
-TITLE = "LoL Matchup Checker"
+TITLE = "Peel"
+FORMER_TITLE = "LoL Matchup Checker"  # what older versions are called
 WAIT_S = 5.0  # for the first copy's window, when both were started at almost the same time
 
 _ALREADY_EXISTS, _ACCESS_DENIED = 183, 5
@@ -127,7 +128,7 @@ def _show_other() -> bool:
     user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
     user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, *[ctypes.c_int] * 4, wintypes.UINT]
 
-    window = user32.FindWindowW("TkTopLevel", TITLE)  # the class, so a folder with this name doesn't count
+    window = next((w for title in (TITLE, FORMER_TITLE) if (w := user32.FindWindowW("TkTopLevel", title))), None)  # the class, so a folder with this name doesn't count
     if not window or not user32.IsWindowVisible(window):
         return False
     if user32.IsIconic(window):

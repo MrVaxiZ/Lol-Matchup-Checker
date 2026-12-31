@@ -300,13 +300,33 @@ class WebSocket:
             pass
 
 
+# ------------------------------------------------------------------ who won
+
+RESULT_PATH = "/lol-end-of-game/v1/eog-stats-block"
+GAME_PATH = "/lol-gameflow/v1/session"
+RESULT_TRIES, RESULT_EVERY_SECONDS = 15, 2.0
+
+
+def read_result(stats, session) -> bool | None:
+    """Did you win the game that just ended? None if that can't be said for sure: a remake, not exactly one winner, or
+    numbers that belong to another game."""
+    try:
+        game = int(stats["gameId"])
+        if not game or game != int(session["gameData"]["gameId"]) or stats.get("gameEndedInEarlySurrender") or stats.get("teamEarlySurrendered"):
+            return None
+        teams = [(t["isPlayerTeam"], t["isWinningTeam"]) for t in stats["teams"]]
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    return {((True, True), (False, False)): True, ((False, True), (True, False)): False}.get(tuple(sorted(teams, reverse=True, key=lambda t: t[1])))
+
+
 # ------------------------------------------------------------------ watcher
 
 class Watcher:
     """Background thread: finds the client, keeps connected, and reports every change.
 
     on_event(kind, data, received_at) is called from this thread with kind "status" (text),
-    "phase" (e.g. "Lobby", "Matchmaking", "ChampSelect"), "lobby" (dict or None), "session"
+    "result" (True or False: you won or lost the game that just ended), "phase" (e.g. "Lobby", "Matchmaking", "ChampSelect"), "lobby" (dict or None), "session"
     (dict or None) "player" (your rank and results, see player.py) or
     "region" (your server, e.g. "EUNE"). received_at is time.perf_counter() when the change reached us.
     """
@@ -319,6 +339,7 @@ class Watcher:
         self.ws: WebSocket | None = None
         self.connected = False
         self.creds: Credentials | None = None
+        self._asked = 0  # how often the result of a game was asked for
         self._played = False  # a game was played since your results were last read
 
     def start(self) -> None:
@@ -348,11 +369,38 @@ class Watcher:
     def _emit(self, kind: str, data, at: float | None = None) -> None:
         self.on_event(kind, data, at if at is not None else time.perf_counter())
         if kind == "phase":
+            if data in ("PreEndOfGame", "EndOfGame"):
+                self._load_result()
             if data == "InProgress":
                 self._played = True
             elif self._played and data in ("EndOfGame", "Lobby", "None") and self.connected:
                 self._played = False
                 self._load_player(wait_s=8)  # Riot needs a moment to add the game to your history
+
+    def _load_result(self) -> None:
+        """Did you win? In the background, and more than once: it takes the client a moment to know."""
+        creds, self._asked = self.creds, self._asked + 1
+        asked = self._asked
+
+        def work() -> None:
+            http_ = Http(creds)
+            try:
+                for _ in range(RESULT_TRIES):
+                    try:
+                        won = read_result(http_.get(RESULT_PATH), http_.get(GAME_PATH))
+                    except (OSError, ValueError, http.client.HTTPException):
+                        won = None
+                    if asked != self._asked:  # asked again meanwhile
+                        return
+                    if won is not None:
+                        self._emit("result", won)
+                        return
+                    if self.stopped.wait(RESULT_EVERY_SECONDS):
+                        return
+            finally:
+                http_.close()
+        if creds:
+            threading.Thread(target=work, daemon=True, name="result").start()
 
     def _load_player(self, wait_s: float = 0.0) -> None:
         """Read your rank and recent results in the background, on a connection of its own."""

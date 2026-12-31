@@ -22,7 +22,7 @@ from .lcu import Http, Watcher
 from .gui import C, FlatButton, Popup, WakingQueue
 from .options_gui import OptionsWindow
 from .player import team_gaps
-from .builds import Behind, Build, BuildData, Fighter, Situation, is_behind
+from .builds import Behind, Build, BuildData, Fighter, Situation, far_ahead, is_behind
 from .deeplol import SERVERS
 from .ingame import Game, GameWatcher, QuestBoots
 from . import tips
@@ -32,6 +32,7 @@ from .rune_page import Full, put
 from .runes import Advice, Setup
 from .sheet import Button, Frame, Label, Node, Other, Sheet, paints
 from .spells import PARTNER, SpellAdvice
+from .zest_gui import Zest
 
 LANE_LABELS = {Lane.TOP: "Top", Lane.JG: "Jungle", Lane.MID: "Mid", Lane.ADC: "ADC", Lane.SUP: "Support"}
 GUI_LANE_KEYS = {"top": Lane.TOP, "jg": Lane.JG, "mid": Lane.MID, "adc": Lane.ADC, "sup": Lane.SUP}
@@ -41,6 +42,7 @@ PHASES = {"Lobby": "in the lobby", "Matchmaking": "in queue", "ReadyCheck": "mat
 
 IN_GAME = ("GameStart", "InProgress", "Reconnect")
 OVER = ("WaitingForStats", "PreEndOfGame", "EndOfGame")
+ZEST_BIG, ZEST_MIDDLE, ZEST_CORNER, ZEST_BAR = 230, 140, 104, 44  # how high she is: see LiveScreen.zest_spot
 SMALLEST_PORTRAIT = 42  # in the team strips
 FIRST_TRY_MS = 3000  # after something failed to load. Then twice as long every time, up to 30 s
 ALL_MAXED = 16  # from this level on, there's nothing left to choose
@@ -91,7 +93,7 @@ HELP = {
               "from minions, kills, assists and items.\n\nThe next two items are then cheaper ones and ones that protect you "
               "from this opponent, still only what's really built on your champion. Once you've caught up, it's the usual build again.",
     "runes": "The page the chosen player uses most, or with \"all pros\" the keystone most pros take, filled in with the most "
-             "played page that has it. The ones lit up are the ones to take.\n\nImporting makes a page called \"LMC\" in League "
+             "played page that has it. The ones lit up are the ones to take.\n\nImporting makes a page called \"Peel\" in League "
              "and only ever replaces that one, never your own pages without asking.\n\nItems go with runes: the build you get during the game "
              "is made for the keystone you really took.",
     "roles": "Champ select doesn't show the enemy's roles, so they're guessed from what each champion is usually "
@@ -165,6 +167,8 @@ class LiveState:
         self.game_watcher = GameWatcher(lambda game: self.q.put(("game", game, 0.0)))
         self.game: Game | None = None  # who has what. Stays after the game, until the next champ select or "Refresh"
         self.over = False  # that game is over, for sure
+        self.won: bool | None = None  # and whether you won it. None: not known for sure
+        self.was_ahead = self.boss_shown = False  # far ahead a moment ago; Zest has shown off about it in this game
         self.latest_game: Game | None = None  # the same, but not forgotten: to know a new one from the same one again
         self.quest_boots = QuestBoots()
         self.last_draft: Draft | None = None  # the champ select this game came from
@@ -194,6 +198,7 @@ class LiveState:
         self.spell_asked = bool(live.get("spell_asked", False))
         self.skill_tips = tk.BooleanVar(value=bool(live.get("skill_tips", True)))
         self.skill_asked = bool(live.get("skill_asked", False))
+        self.mascot = tk.BooleanVar(value=bool(live.get("mascot", True)))
         self.rune_import = tk.BooleanVar(value=bool(live.get("rune_import", False)))  # by itself, after you lock in
         self.importing = Import()
         self.imported_for: tuple | None = None  # (champion, chosen player, role) of the page that was imported by itself
@@ -216,7 +221,7 @@ class LiveState:
                                      "advice_tips": self.advice_tips.get(), "advice_asked": self.advice_asked, "garbage": self.garbage,
                                      "rune_tips": self.rune_tips.get(), "spell_tips": self.spell_tips.get(), "spell_asked": self.spell_asked,
                                      "skill_tips": self.skill_tips.get(), "skill_asked": self.skill_asked,
-                                     "rune_asked": self.rune_asked, "rune_import": self.rune_import.get(), "spell_timers": self.spell_timers.get(), "like": self.like, "region": self.region,
+                                     "mascot": self.mascot.get(), "rune_asked": self.rune_asked, "rune_import": self.rune_import.get(), "spell_timers": self.spell_timers.get(), "like": self.like, "region": self.region,
                                      "typed": self.typed})
 
     def pool(self, lane: Lane) -> list[str]:
@@ -455,8 +460,9 @@ class LiveState:
         return "Disconnected" if self.phase == "Reconnect" or self.game and self.game.lost else "In game"
 
     def forget_game(self) -> None:
-        self.game, self.over = None, False
+        self.game, self.over, self.won = None, False, None
         self.was_behind, self.their_damage = False, None
+        self.was_ahead = self.boss_shown = False
 
     def phase_changed(self, phase: str) -> None:
         """What's shown of a game stays when it's over or the connection is lost, until a new one starts."""
@@ -487,16 +493,41 @@ class LiveState:
                 game.clock < last.clock - 60):  # another game
             self.timers.clear()
             self.was_behind, self.their_damage = False, None
+            self.won, self.was_ahead, self.boss_shown = None, False, False
             self.quest_boots = QuestBoots()
         self.quest_boots.follow(game, self.builds.items if self.builds else None)
         self.game = self.latest_game = game
         if game.over:
             self.over = True
             self.timers.clear()
+            self.ended(game.won)
         if self.builds and self.build_tips.get():
             self.builds.look_up([p.riot_id for p in game.allies + game.enemies if p.riot_id and not p.me],
                                 SERVERS.get(self.region, self.region))
         return True
+
+    def ended(self, won: bool | None) -> None:
+        """The game or the League client says who won. If they ever disagree, nobody knows."""
+        if won is None or not self.over:
+            return
+        self.won = won if self.won in (None, won) else None
+
+    def mood(self, situation: Situation | None) -> str:
+        """What Zest is up to: one of her pictures' names, or "" if she isn't there."""
+        if not self.mascot.get():
+            return ""
+        if self.phase == "ChampSelect":
+            return "champ-select" if self.draft or self.last_draft else ""
+        if self.game and self.over:
+            return {True: "win", False: "lose"}.get(self.won, "")
+        if not situation:
+            return "" if self.playing() else "waiting"
+        if self.stage() == "Disconnected":
+            return "disconnected"
+        if situation.gold is None or not self.builds.items:
+            return ""  # still loading
+        self.was_ahead = far_ahead(situation, self.builds.items, self.was_ahead)
+        return "behind" if situation.behind else "far-ahead" if self.was_ahead else ""
 
     def refresh(self) -> None:
         """Start afresh: forget a game that's over or gone, ask League for everything again, and try the sites again."""
@@ -590,6 +621,7 @@ class LiveState:
             self.timers.clear()
         self.app.root.attributes("-topmost", self.on_top.get())
         self.save()
+        self.app.mascot_changed()
         self.import_by_itself()
 
     def shown_damage(self, enemies: list[Fighter]) -> tuple | None:
@@ -649,6 +681,8 @@ class LiveState:
             self.importing = data
         elif kind == "game":
             return self.game_seen(data)
+        elif kind == "result":
+            self.ended(data)
         elif kind == "region":
             if not data or data == self.region:
                 return False
@@ -715,6 +749,7 @@ class LiveScreen:
         self.try_after = FIRST_TRY_MS
         self.build_view, self.rune_view = BuildView(self), RuneView(self)
         self.tip = Popup(self.px)
+        self.empty_middle: Node | None = None  # room for Zest on the right, while there are no counters to show
         self.build()
         self.redraw()
         self._warm = [c["name"] for c in app.champions]
@@ -785,7 +820,9 @@ class LiveScreen:
         self.right_height = self.px(460)
         self.time_fonts: dict[int, tuple] = {}
         self.room, self.narrow = 12, False  # lines of the counter list that fit; little width: leave out what matters least
+        self.zest = Zest(self)
         self.right.widget.bind("<Configure>", self._resized)
+        body.bind("<Configure>", self.zest.look_around)
         self._halves(True)
 
     def _halves(self, split: bool) -> None:
@@ -800,6 +837,7 @@ class LiveScreen:
             self.side.grid_remove()
 
     def _resized(self, event) -> None:
+        self.zest.look_around()
         room, self.right_height = max(1, (event.height - self.px(92)) // self.px(34)), event.height
         narrow = event.width < self.px(500)
         old = [self.sig.pop("counters", None)] if room != self.room else []
@@ -808,6 +846,26 @@ class LiveScreen:
         self.room, self.narrow, self.tight = room, narrow, event.width < self.px(535)
         if any(old) or self.sig.keys() & {"runes", "build", "teams"}:
             self.app.root.after_idle(lambda: self.app.live_screen is self and self.redraw())
+
+    def zest_spot(self, mood: str) -> tuple[int, str, tuple]:
+        """Where there's room for Zest: (her height, the color behind her, where to put her). As big as fits: in the middle
+        of an empty screen or card, else in the free corner below what's on the right, else in the bar at the top."""
+        px, C, right = self.px, self.C, self.right.widget
+        if not self.split:
+            top = self.left.widget.winfo_y() + self.left.widget.winfo_height()
+            room = self.body.winfo_height() - top
+            if room >= px(120):
+                return min(px(ZEST_BIG), int(0.8 * room) // 8 * 8), C["bg"], (("in_", self.body), ("relx", 0.5), ("rely", 0), ("x", 0), (
+                    "y", top + room // 2), ("anchor", "center"))
+        elif self.empty_middle and any(self.empty_middle in n.everything() for n in self.right.shown):
+            return px(ZEST_MIDDLE), C["panel"], (("in_", self.empty_middle.widget), ("relx", 0.5), ("rely", 0.5), ("x", 0), ("y", 0), ("anchor", "center"))
+        elif right.winfo_height() - right.winfo_reqheight() >= px(ZEST_CORNER + 14) and not any(
+                n.where.get("side") == "bottom" or n.where.get("expand") for n in self.right.shown):
+            return px(ZEST_CORNER), C["panel"], (("in_", right), ("relx", 1.0), ("rely", 1.0), ("x", -px(14)), ("y", -px(8)), ("anchor", "se"))
+        gap = self.refresh_btn.winfo_x() - self.status_lbl.winfo_x() - self.status_lbl.winfo_reqwidth()
+        if gap < px(100):
+            return 0, "", ()
+        return px(ZEST_BAR), C["panel"], (("in_", self.refresh_btn), ("relx", 0.0), ("rely", 0.5), ("x", -px(12)), ("y", 0), ("anchor", "e"))
 
     def _show_setup(self, on: bool) -> None:
         if on != self.setup_shown:
@@ -1151,7 +1209,7 @@ class LiveScreen:
     def redraw(self, at: float | None = None, from_client: bool = True) -> None:
         """Bring everything on the screen up to date. Only what changed is drawn."""
         try:
-            self._draw(at, from_client)
+            self.zest.feel(self.s.mood(self._draw(at, from_client)))
         except Exception:
             self.sig.clear()  # nobody knows how far it got: draw everything the next time
             raise
@@ -1167,7 +1225,7 @@ class LiveScreen:
             self.s.retry()
             self.redraw()
 
-    def _draw(self, at: float | None, from_client: bool) -> None:
+    def _draw(self, at: float | None, from_client: bool) -> Situation | None:
         s = self.s
         s.ensure_data()
         lane, source = s.lane()
@@ -1184,7 +1242,7 @@ class LiveScreen:
                 self.build_view.paint_why(state, situation)
             self.paint_spells(situation)
             self.redraw_header(lane, source, s.stage())
-            return
+            return situation
         self.sig.pop("build", None)
         self.sig.pop("spells", None)
         ans = s.answer()
@@ -1197,7 +1255,7 @@ class LiveScreen:
                    bool(s.draft and s.draft.me and s.draft.me.locked), s.data and s.data.rank,
                    tuple(ans.missing) if ans else (), ans.my_pick if ans else None, bool(d and d.ranking), bool(s.draft), str(hints), s.status)
         cnt_key = (lane, enemy, tuple((r.champion, r.unavailable, r.usual) for r in ans.counters) if ans else (),
-                   ans.counters_loading if ans else False)
+                   ans.counters_loading if ans else False, s.mascot.get())
         draft_key = None if not s.draft else (tuple((p.champion, p.intent, p.locked, p.lane, p.spells) for p in s.draft.allies + s.draft.enemies),
                                                self.spells_loaded([x for p in s.draft.allies + s.draft.enemies for x in p.spells]),
                                                enemy, s.chosen_enemy, bool(d and d.ranking), self.portrait(52))
@@ -1237,6 +1295,7 @@ class LiveScreen:
         if self._changed("bans", (tuple((b.champion, b.threat) for b in bans), s.ban_asked)):
             self.paint_bans(lane, bans)
         self.redraw_header(lane, source, "Runes" if runes else "Champ select" if s.draft else "Live")
+        return None
 
     def redraw_header(self, lane: Lane, source: str, stage: str) -> None:
         self._show_setup(stage in ("Champ select", "Live"))
@@ -1485,7 +1544,11 @@ class LiveScreen:
         if not ans or not ans.enemy:
             middle = Frame(self.right, bg=C["panel"])
             middle.pack(expand=True)
-            self._icon_tile(middle, None, px(42), C["line"], C["panel"]).pack()
+            if self.s.mascot.get() and not self.zest.broken:
+                self.empty_middle = Frame(middle, bg=C["panel"], width=px(210), height=px(ZEST_MIDDLE))
+                self.empty_middle.pack()
+            else:
+                self._icon_tile(middle, None, px(42), C["line"], C["panel"]).pack()
             Label(middle, text="The best counters show up here as soon as your opponent is known", font=f["small"], fg=C["muted"],
                   bg=C["panel"], wraplength=px(260)).pack(pady=(px(10), 0))
             return

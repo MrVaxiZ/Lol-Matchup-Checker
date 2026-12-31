@@ -22,6 +22,7 @@ from .live import SPELL_NAMES, position_lane
 PATH = "/liveclientdata/allgamedata"
 EVERY_SECONDS = 2.0
 SUMMONERS_RIFT = 11
+REMAKE_SECONDS = 300  # shorter games don't count for anyone
 LOST_AFTER = 3  # times without an answer in a row
 
 
@@ -51,6 +52,7 @@ class Game:
     seconds: float  # the game's own clock, when it was read
     read_at: float = 0.0  # time.monotonic() at that moment
     over: bool = False  # a nexus fell
+    won: bool | None = None  # by you. None: not over, or it can't be said for sure
     lost: bool = False  # it doesn't answer any more: this is the last that was seen
 
     @property
@@ -72,6 +74,12 @@ class Game:
 def _earned(scores) -> int:
     s = scores if isinstance(scores, dict) else {}
     return round(21 * float(s.get("creepScore") or 0) + 300 * int(s.get("kills") or 0) + 100 * int(s.get("assists") or 0))
+
+
+def _won(raw, seconds: float) -> bool | None:
+    """Who won, from the event at the very end: {"EventName": "GameEnd", "Result": "Win"}. A remake is neither."""
+    results = {str(e.get("Result")).lower() for e in (raw.get("events") or {}).get("Events") or () if e.get("EventName") == "GameEnd"}
+    return {"win": True, "lose": False}.get(results.pop()) if len(results) == 1 and seconds >= REMAKE_SECONDS else None
 
 
 def _streak(raw, me: dict) -> int:
@@ -130,7 +138,8 @@ def read_game(raw) -> Game | None:
         team = next(t for t, p in players if p.me)
         return Game([p for t, p in players if t == team], [p for t, p in players if t != team],
                     int(active.get("currentGold") or 0), float(info.get("gameTime") or 0), time.monotonic(),
-                    any(e.get("EventName") == "GameEnd" for e in (raw.get("events") or {}).get("Events") or ()))
+                    any(e.get("EventName") == "GameEnd" for e in (raw.get("events") or {}).get("Events") or ()),
+                    _won(raw, float(info.get("gameTime") or 0)))
     except (KeyError, TypeError, ValueError, StopIteration, AttributeError):
         return None
 

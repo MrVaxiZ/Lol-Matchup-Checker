@@ -83,7 +83,7 @@ def _get(url: str, timeout: float = 15.0) -> bytes:
 class Settings:
     """Small JSON file with the user's remembered picks and options."""
 
-    ALWAYS_KEPT = ("live", "start_screen", "window", "skip_version", "rank", "my_rank", "tray", "tray_told")
+    ALWAYS_KEPT = ("live", "start_screen", "window", "skip_version", "rank", "my_rank", "tray", "tray_told", "met_zest")
 
     def __init__(self, path: Path | None = None):
         self.path = path or (_cache_dir() / "settings.json")
@@ -136,10 +136,14 @@ def is_frozen() -> bool:
 
 
 def output_dir() -> Path:
-    """Where Excel files go: Documents\\LoL Matchup Checker for the .exe, the current folder otherwise."""
+    """Where Excel files go: Documents\\Peel for the .exe (or the folder with the app's former name, if you have one),
+    the current folder otherwise."""
     if is_frozen():
         docs = Path.home() / "Documents"
-        path = (docs if docs.is_dir() else Path.home()) / "LoL Matchup Checker"
+        docs = docs if docs.is_dir() else Path.home()
+        path = docs / "LoL Matchup Checker"
+        if not path.is_dir():
+            path = docs / "Peel"
         path.mkdir(parents=True, exist_ok=True)
         return path
     return Path.cwd()
@@ -740,6 +744,9 @@ class App:
         self.screen = tk.Frame(root, bg=C["bg"])
         self.screen.pack(fill="both", expand=True)
         self.catalog.start()
+        self.home_logo = self.home_zest = None  # on the front page
+        self.said_hi = False  # Zest, since the app was started
+        self.zest_was = "", ""  # where she was on the front page the last time, and what she did there
         self.start_live = tk.BooleanVar(value=self.settings.data.get("start_screen") == "live")
         if self.start_live.get():
             self.show_live()
@@ -748,6 +755,7 @@ class App:
         if self.settings.data.get("live", {}).get("on_top"):
             root.attributes("-topmost", True)
         root.bind(NEWS, lambda e: self._look())
+        root.bind("<Map>", self._on_screen_again)
         root.after(10, self._poll)
         root.after(300, self.follow_league)  # after the window is up, so it doesn't slow the start down
         from .update_gui import Updates
@@ -759,6 +767,28 @@ class App:
             else:
                 root.after(800, self._start_tray)
         root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _on_screen_again(self, event) -> None:
+        if event.widget is self.root:
+            self.root.after(50, self._wake_zest)  # what's in the window comes a moment later
+
+    def _wake_zest(self) -> None:
+        if self.live_screen:
+            self.live_screen.zest.wake()
+        elif self.home_zest:
+            self.home_zest.wake()
+
+    def mascot_changed(self) -> None:
+        """Zest was switched on or off (or the front page has just opened)."""
+        wanted = self.live.mascot.get() if self.live else (self.settings.data.get("live") or {}).get("mascot", True)
+        if self.home_logo is None or bool(wanted) == bool(self.home_zest):
+            return
+        if wanted:
+            from .zest_home import HomeZest
+            self.home_zest = HomeZest(self, self.home_logo, self.home_cards, self.foot_left.master)
+        else:
+            self.home_zest.stop()
+            self.home_zest = None
 
     def px(self, n: float) -> int:
         return int(n * self.scale)
@@ -782,6 +812,9 @@ class App:
 
     def _clear(self) -> None:
         self.live_screen = None
+        if self.home_zest:
+            self.home_zest.stop()
+        self.home_zest = self.home_logo = None
         for w in self.screen.winfo_children():
             w.destroy()
         self.tiles = {}
@@ -1069,9 +1102,10 @@ class App:
         logo = getattr(self, "_window_icon", None)
         if logo is not None:
             self._home_logo = logo.subsample(2) if self.scale < 1.5 else logo  # 128 px, 256 on high-DPI
-            tk.Label(wrap, image=self._home_logo, bg=C["bg"]).pack(pady=(0, self.px(10)))
+            self.home_logo = tk.Label(wrap, image=self._home_logo, bg=C["bg"], bd=0, padx=0, pady=0, highlightthickness=0)
+            self.home_logo.pack(pady=(0, self.px(10)))
         from . import __version__
-        tk.Label(wrap, text=f"LOL MATCHUP CHECKER | v{__version__}", font=self.f["title"], fg=C["gold"], bg=C["bg"]).pack()
+        tk.Label(wrap, text=f"PEEL | v{__version__}", font=self.f["title"], fg=C["gold"], bg=C["bg"]).pack()
         tk.Label(wrap, text="Free   ·   No Ads  ·  Open Source", font=self.f["body"],
                  fg=C["muted"], bg=C["bg"]).pack(pady=(self.px(4), 0))
         self.update_link = tk.Label(wrap, font=self.f["btn"], fg=C["gold"], bg=C["bg"])
@@ -1081,17 +1115,30 @@ class App:
 
         cards = tk.Frame(wrap, bg=C["bg"])
         cards.pack()
-        self._home_card(cards, "⚔", "Find counters",
-                        "Pick an enemy champion.\nSee who beats it, best first.", lambda: self.show_setup("counters"))
-        self._home_card(cards, "▦", "Matchup sheet",
-                        "Pick the champions you play.\nSee how each does vs every laner.", lambda: self.show_setup("matchups"))
-        self._home_card(cards, "◉", "Live champ select",
-                        "Reads champ select from League.\nYour best pick the moment\nyour opponent locks in.", self.show_live)
+        self.home_cards = [
+            self._home_card(cards, "⚔", "Find counters",
+                            "Pick an enemy champion.\nSee who beats it, best first.", lambda: self.show_setup("counters")),
+            self._home_card(cards, "▦", "Matchup sheet",
+                            "Pick the champions you play.\nSee how each does vs every laner.", lambda: self.show_setup("matchups")),
+            self._home_card(cards, "◉", "Live champ select",
+                            "Reads champ select from League.\nYour best pick the moment\nyour opponent locks in.", self.show_live)]
         from .options_gui import OptionsWindow
         FlatButton(wrap, "⚙  Options", lambda: OptionsWindow(self), bg=C["bg"], fg=C["muted"], font=self.f["btn"]).pack(
             pady=(self.px(20), 0))
 
-    def _home_card(self, parent, glyph, title, text, command) -> None:
+        def fit(_event=None) -> None:
+            """A bit above the middle, but in a small window low enough that Zest's head isn't cut off (zest_home.py)."""
+            high, tall = self.screen.winfo_height(), wrap.winfo_reqheight()
+            top = int(0.45 * high - tall / 2)
+            free = high - self.foot_left.master.winfo_reqheight() - self.px(8) - top - tall
+            room = (78 * self.home_logo.winfo_reqwidth() // 128 if self.home_logo else 0) - top
+            wrap.place_configure(y=max(0, min(room, free)))
+            if self.home_zest:
+                self.home_zest.moved()
+        wrap.bind("<Configure>", fit)
+        self.mascot_changed()
+
+    def _home_card(self, parent, glyph, title, text, command) -> tk.Frame:
         card = tk.Frame(parent, bg=C["card"], width=self.px(300), height=self.px(220), cursor="hand2",
                         highlightthickness=self.px(1), highlightbackground=C["line"])
         card.pack(side="left", padx=self.px(14))
@@ -1114,6 +1161,7 @@ class App:
             w.bind("<Enter>", lambda e: paint(C["hover"], C["gold"]))
             w.bind("<Leave>", lambda e: paint(C["card"], C["line"]))
             w.bind("<Button-1>", lambda e: command())
+        return card
 
     # ---------------------------------------------------------------- setup
 
@@ -1836,7 +1884,7 @@ def main() -> int:
             pass
         try:  # own taskbar entry + icon instead of Python's
             import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MrVaxiZ.LoLMatchupChecker")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MrVaxiZ.LoLMatchupChecker")  # (the former name: it's what pinned icons go by)
         except Exception:
             pass
     root = tk.Tk()

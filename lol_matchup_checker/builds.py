@@ -733,11 +733,17 @@ class Ahead:
     why: str
 
 
+def far_ahead(s: Situation, items: Items, was: bool = False) -> bool:
+    """Are your items worth clearly more than those of any enemy? was: they were a moment ago. Then it takes more than one
+    purchase of theirs to end it."""
+    mine, best = items.worth(s.me.items), max((items.worth(f.items) for f in s.enemies), default=0)
+    return mine >= 5000 and (mine >= 1.1 * best and mine - best >= 700 if was else mine >= 1.25 * best and mine - best >= 1500)
+
+
 def is_ahead(s: Situation, items: Items) -> Ahead | None:
     """From what's certain: your kills since you last died, and what everyone's items are worth.
     (The game doesn't tell what the bounty on you is.)"""
-    mine, best = items.worth(s.me.items), max((items.worth(f.items) for f in s.enemies), default=0)
-    far = mine >= 5000 and mine >= 1.25 * best and mine - best >= 1500
+    far = far_ahead(s, items)
     if s.streak >= 3:
         return Ahead(min(0.8, 0.35 + 0.08 * (s.streak - 3) + 0.1 * far), f"{s.streak} kills without dying: stay alive")
     return Ahead(0.35, "you're far ahead: stay alive") if far else None

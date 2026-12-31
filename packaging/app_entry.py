@@ -1,6 +1,6 @@
 """Entry point for the packaged app (PyInstaller needs a script, not `-m`).
 
-`"LoL Matchup Checker.exe" --selftest` checks that everything needed was bundled, then exits.
+`"Peel.exe" --selftest` checks that everything needed was bundled, then exits.
 """
 
 import sys
@@ -37,6 +37,10 @@ def selftest() -> int:
 
     if sys.platform == "win32":
         check("tray", lambda: __import__("pystray").Icon.__module__)
+    check("Zest", lambda: __import__("PIL.WebPImagePlugin", fromlist=["x"]).WebPImageFile(
+        __import__("lol_matchup_checker.gui", fromlist=["asset"]).asset("zest-waiting.webp")).convert("RGBA").size)
+    check("Zest on the front page", lambda: __import__("lol_matchup_checker.zest_home", fromlist=["x"]) and len(__import__("json").loads(
+        __import__("lol_matchup_checker.gui", fromlist=["asset"]).asset("home.json").read_text(encoding="utf-8"))))
     check("window icon", lambda: __import__("lol_matchup_checker.gui", fromlist=["asset"]).asset("icon.png").exists() or 1 / 0)
 
     def online(label, fn):  # only for information: being offline isn't a broken build

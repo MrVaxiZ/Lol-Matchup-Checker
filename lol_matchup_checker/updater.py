@@ -24,7 +24,7 @@ from pathlib import Path
 REPOS = ("MrVaxiZ/Lol-Matchup-Checker", "MrVaxiZ/Lol-Matchup-Checker_v2")  # current name, then the earlier one
 API = "https://api.github.com/repos/{}/releases/latest"
 DOWNLOADS = "https://github.com/MrVaxiZ/"  # never download the app from anywhere else
-ASSET = "LoL-Matchup-Checker.exe"
+ASSETS = ("Peel.exe", "LoL-Matchup-Checker.exe")  # the same file twice: versions before the new name only know the second one
 TRIES, PAUSE_S = 3, 2.0  # downloads
 LOCKED_S = 20.0  # how long to wait for a file that another program holds
 
@@ -75,10 +75,10 @@ def read_release(data: dict) -> Release | None:
     version = str(data.get("tag_name", "")).lstrip("v")
     if data.get("draft") or data.get("prerelease") or not parse_version(version):
         return None
-    for asset in data.get("assets") or []:
+    for asset in sorted(data.get("assets") or [], key=lambda a: a.get("name") != ASSETS[0]):
         kind, _, sha256 = str(asset.get("digest") or "").partition(":")
         url = str(asset.get("browser_download_url", ""))
-        if asset.get("name") == ASSET and kind == "sha256" and sha256 and url.startswith(DOWNLOADS):
+        if asset.get("name") in ASSETS and kind == "sha256" and sha256 and url.startswith(DOWNLOADS):
             return Release(version, str(data.get("html_url", "")), url, int(asset.get("size") or 0), sha256.lower())
     return None
 

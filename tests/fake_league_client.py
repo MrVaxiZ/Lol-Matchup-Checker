@@ -59,6 +59,7 @@ class FakeLeagueClient:
         self.tier: str | None = None  # e.g. "GOLD"
         self.region = ""  # e.g. "EUNE"
         self.history: list[dict] = []  # newest first, see game()
+        self.answers: dict[str, object] = {}  # anything else: path -> what it says
         self.pages: list[dict] = []  # rune pages, see rune_page()
         self.max_pages = 2
         self.refuse_pages = False
@@ -85,6 +86,8 @@ class FakeLeagueClient:
                     q = {k: int(v[0]) for k, v in parse_qs(urlsplit(self.path).query).items()}
                     page = client.history[q["begIndex"]:min(q["endIndex"] + 1, q["begIndex"] + 20)]  # 20 at a time
                     return self._send(200, {"games": {"gameCount": len(page), "games": page}})
+                if self.path in client.answers:
+                    return self._send(200, client.answers[self.path])
                 if self.path == PAGES_PATH:
                     return self._send(200, client.pages)
                 if self.path == "/lol-perks/v1/inventory":
@@ -104,7 +107,7 @@ class FakeLeagueClient:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 client.writes.append(("POST", self.path))
-                if self.path != PAGES_PATH or client.refuse_pages and body["name"].startswith("LMC"):
+                if self.path != PAGES_PATH or client.refuse_pages and body["name"].startswith("Peel"):
                     return self._send(400, {"message": "no"})
                 if sum(p["isDeletable"] for p in client.pages) >= client.max_pages:
                     return self._send(400, {"message": "Max pages reached"})

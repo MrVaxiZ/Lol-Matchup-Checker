@@ -38,7 +38,7 @@ def rank_id(url_name: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lol-matchup",
-        description="LoL Matchup CLI Tool - puts matchup win rates from u.gg into an Excel sheet.",
+        description="Peel on the command line - puts matchup win rates from u.gg into an Excel sheet.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

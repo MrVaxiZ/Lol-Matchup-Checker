@@ -1,6 +1,6 @@
-# PyInstaller build recipe for "LoL Matchup Checker.exe". Run build_exe.cmd (or:
-#   python -m PyInstaller --noconfirm --clean packaging/LoLMatchupChecker.spec)
-# Result: dist/LoL Matchup Checker.exe, a single file you can hand to anyone.
+# PyInstaller build recipe for "Peel.exe". Run build_exe.cmd (or:
+#   python -m PyInstaller --noconfirm --clean packaging/Peel.spec)
+# Result: dist/Peel.exe, a single file you can hand to anyone.
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, collect_data_files
@@ -9,12 +9,12 @@ ROOT = Path(SPECPATH).parent
 
 # curl_cffi has native parts PyInstaller can't see on its own
 datas, binaries, hiddenimports = collect_all("curl_cffi")
-datas += collect_data_files("lol_matchup_checker")  # window icon
+datas += collect_data_files("lol_matchup_checker")  # window icon, Zest
 hiddenimports += ["lol_matchup_checker.gui", "lol_matchup_checker.live_gui", "lol_matchup_checker.live", "lol_matchup_checker.lcu",
                   "lol_matchup_checker.update_gui", "lol_matchup_checker.updater", "lol_matchup_checker.cli", "lol_matchup_checker.counters",
                   "lol_matchup_checker.ugg_data", "lol_matchup_checker.player", "lol_matchup_checker.tray", "lol_matchup_checker.builds",
                   "lol_matchup_checker.build_gui", "lol_matchup_checker.ingame", "lol_matchup_checker.runes", "lol_matchup_checker.rune_gui",
-                  "lol_matchup_checker.pages", "lol_matchup_checker.sheet", "lol_matchup_checker.deeplol", "lol_matchup_checker.people_gui", "lol_matchup_checker.options_gui", "lol_matchup_checker.rune_page", "lol_matchup_checker.tips", "lol_matchup_checker.spells", "pystray._win32"]
+                  "lol_matchup_checker.pages", "lol_matchup_checker.sheet", "lol_matchup_checker.deeplol", "lol_matchup_checker.people_gui", "lol_matchup_checker.options_gui", "lol_matchup_checker.rune_page", "lol_matchup_checker.tips", "lol_matchup_checker.spells", "lol_matchup_checker.zest_gui", "lol_matchup_checker.zest_home", "pystray._win32"]
 
 a = Analysis(
     [str(ROOT / "packaging" / "app_entry.py")],
@@ -28,7 +28,7 @@ a = Analysis(
 # A one-file exe unpacks everything in it on EVERY start, so what isn't needed to run is left out:
 SKIP = (
     "_tcl_data/tzdata/", "_tcl_data/msgs/",  # ~740 tiny files: Tcl's own time zones and month names
-    "PIL/_avif", "PIL/_webp",  # image formats this app never opens (AVIF alone is ~7 MB)
+    "PIL/_avif",  # an image format this app never opens (~7 MB)
 )
 
 def _needed(entry):
@@ -56,12 +56,12 @@ def _file_details():
     numbers = tuple(([int(x) for x in version.split(".")] + [0, 0, 0, 0])[:4])
     texts = {
         "CompanyName": "MrVaxiZ",
-        "ProductName": "LoL Matchup Checker",
-        "FileDescription": "LoL Matchup Checker",
+        "ProductName": "Peel",
+        "FileDescription": "Peel",
         "FileVersion": version,
         "ProductVersion": version,
-        "InternalName": "LoL Matchup Checker",
-        "OriginalFilename": "LoL-Matchup-Checker.exe",
+        "InternalName": "Peel",
+        "OriginalFilename": "Peel.exe",
         "LegalCopyright": "MrVaxiZ, MIT License",
         "Comments": "Open source: https://github.com/MrVaxiZ/Lol-Matchup-Checker",
     }
@@ -78,7 +78,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="LoL Matchup Checker",
+    name="Peel",
     icon=str(ROOT / "packaging" / "icon.ico"),
     version=_file_details(),
     console=False,  # GUI app: no black console window

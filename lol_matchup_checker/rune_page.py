@@ -1,6 +1,6 @@
 """Puts a rune page into the League client.
 
-The app has one page of its own there, called "LMC <champion>", and only ever replaces that one. If all your
+The app has one page of its own there, called "Peel <champion>", and only ever replaces that one. If all your
 pages are in use, nothing is touched: it says which one it would have to replace, and you decide.
 """
 
@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from .lcu import Http
 
-MARK = "LMC "  # how our own page is recognised
+MARK = "Peel "  # how our own page is recognised
+FORMER_MARK = "LMC "  # (what older versions called it)
 PAGES = "/lol-perks/v1/pages"
 
 
@@ -23,7 +24,7 @@ class Full(Exception):
 def put(http: Http, champion: str, trees: tuple[int, int], perks: list[int], replace: int | None = None) -> None:
     """Make this the current page. replace: the id of one of your own pages that may go (you were asked)."""
     pages = [p for p in http.get(PAGES) or [] if isinstance(p, dict) and p.get("isDeletable", True) and not p.get("isTemporary")]
-    ours = [p for p in pages if str(p.get("name", "")).startswith(MARK)]
+    ours = [p for p in pages if str(p.get("name", "")).startswith((MARK, FORMER_MARK))]
     ours += [p for p in pages if p.get("id") == replace and p not in ours]
     if not ours and _full(http, len(pages)):
         raise Full(_least_missed(pages))

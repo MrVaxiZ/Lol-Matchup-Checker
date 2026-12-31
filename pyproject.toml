@@ -31,4 +31,4 @@ lol-matchup-gui = "lol_matchup_checker.gui:main"
 packages = ["lol_matchup_checker"]
 
 [tool.setuptools.package-data]
-lol_matchup_checker = ["assets/*.png"]
+lol_matchup_checker = ["assets/*.png", "assets/*.webp", "assets/*.json"]

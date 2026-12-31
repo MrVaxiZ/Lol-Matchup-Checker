@@ -130,6 +130,8 @@ class OptionsWindow:
         if s:
             self._switch(left, "Come to the front when your opponent locks in", s.pop_up, lambda: self._changed(s.pop_up))
             self._switch(left, "Stay on top of other windows", s.on_top, lambda: self._changed(s.on_top))
+        if s:
+            self._switch(left, "Show Zest, the little orange", s.mascot, lambda: self._changed(s.mascot))
         self._switch(left, "Open the live screen when the app starts", app.start_live, app.save_start_screen)
         self._switch(left, app.tray_text(), app.in_tray, app.tray_changed)
 

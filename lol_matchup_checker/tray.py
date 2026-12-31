@@ -12,7 +12,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"  # HKEY_CURRENT_USER: this Windows user only
-NAME = "LoL Matchup Checker"
+NAME = "Peel"
+RUN_NAME = "LoL Matchup Checker"  # the entry in Windows' list: the former name, or a switched-off autostart would come back on
 FLAG = "--tray"
 
 
@@ -59,7 +60,7 @@ def autostart_command() -> str | None:
 
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
-            return str(winreg.QueryValueEx(key, NAME)[0])
+            return str(winreg.QueryValueEx(key, RUN_NAME)[0])
     except OSError:
         return None
 
@@ -72,9 +73,9 @@ def set_autostart(on: bool) -> None:
     try:
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
             if on:
-                winreg.SetValueEx(key, NAME, 0, winreg.REG_SZ, _command())
+                winreg.SetValueEx(key, RUN_NAME, 0, winreg.REG_SZ, _command())
             else:
-                winreg.DeleteValue(key, NAME)
+                winreg.DeleteValue(key, RUN_NAME)
     except OSError:
         pass
 

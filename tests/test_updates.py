@@ -18,10 +18,10 @@ NEW_EXE = b"MZ" + b"new version" * 50_000
 
 def github(version="2.1.6", exe=NEW_EXE, **asset):
     """What GitHub's API answers (same fields as for the real v2.1.5)."""
-    base = f"https://github.com/MrVaxiZ/Lol-Matchup-Checker/releases/download/v{version}/{updater.ASSET}"
+    base = f"https://github.com/MrVaxiZ/Lol-Matchup-Checker/releases/download/v{version}/{updater.ASSETS[0]}"
     return {"tag_name": f"v{version}", "draft": False, "prerelease": False,
             "html_url": f"https://github.com/MrVaxiZ/Lol-Matchup-Checker/releases/tag/v{version}",
-            "assets": [{"name": updater.ASSET, "size": len(exe), "state": "uploaded",
+            "assets": [{"name": updater.ASSETS[0], "size": len(exe), "state": "uploaded",
                         "digest": "sha256:" + hashlib.sha256(exe).hexdigest(), "browser_download_url": base, **asset}]}
 
 
@@ -63,11 +63,19 @@ def test_find_update_after_a_repo_rename(web):
     assert updater.find_update("2.1.5").version == "2.1.6" and len(asked) == 2
 
 
+def test_the_file_with_the_new_name_comes_first():
+    new = github()
+    old = {**new["assets"][0], "name": "LoL-Matchup-Checker.exe", "browser_download_url": new["assets"][0]["browser_download_url"].replace("Peel", "LoL-Matchup-Checker")}
+    both = {**new, "assets": [old, *new["assets"]]}
+    assert updater.read_release(both).download.endswith("/Peel.exe")
+    assert updater.read_release({**new, "assets": [old]}).download.endswith("/LoL-Matchup-Checker.exe")
+
+
 @pytest.mark.parametrize("data", [
     {**github(), "assets": []},  # published, but the .exe isn't uploaded yet
     {**github(), "draft": True}, {**github(), "prerelease": True}, {**github(), "tag_name": "nightly"},
     github(digest=None),  # nothing to check the download against
-    github(browser_download_url="https://evil.example/LoL-Matchup-Checker.exe"), {},
+    github(browser_download_url="https://evil.example/Peel.exe"), {},
 ])
 def test_unusable_releases_are_ignored(data):
     assert updater.read_release(data) is None
@@ -75,7 +83,7 @@ def test_unusable_releases_are_ignored(data):
 
 @pytest.fixture
 def exe(tmp_path):
-    path = tmp_path / "LoL Matchup Checker.exe"
+    path = tmp_path / "Peel.exe"
     path.write_bytes(b"MZ old version")
     return path
 
@@ -373,7 +381,7 @@ def test_update_now_takes_the_newest_one(updates, web, exe, monkeypatch, now, ge
     for _update, what, value in events:
         u.handle(what, value)
     assert u.state == "ready" and u.release.version == titles[-1] == gets
-    assert asked[-1].endswith(f"/v{gets}/{updater.ASSET}") and u.new.read_bytes() == NEW_EXE
+    assert asked[-1].endswith(f"/v{gets}/{updater.ASSETS[0]}") and u.new.read_bytes() == NEW_EXE
 
 
 def test_looks_again_while_the_app_is_open(updates, web, monkeypatch):

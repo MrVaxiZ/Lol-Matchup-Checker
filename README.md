@@ -1,16 +1,17 @@
 <p align="center">
-  <img src="lol_matchup_checker/assets/icon.png" width="120" alt="LoL Matchup Checker icon">
+  <img src="lol_matchup_checker/assets/icon.png" width="120" alt="Peel">
 </p>
 
-<h1 align="center">LoL Matchup Checker</h1>
+<h1 align="center">Peel</h1>
 
 <p align="center">
-  <b>Find who counters your enemy, or see how your champions do against every laner.</b><br>
+  <b>Your best pick, runes and build for League of Legends, live next to the game.</b><br>
+  Free, no ads, open source. <i>Formerly LoL Matchup Checker.</i><br>
   Live win rates from <a href="https://u.gg">u.gg</a>, colour-coded and saved to Excel.
 </p>
 
 <p align="center">
-  <a href="https://github.com/MrVaxiZ/Lol-Matchup-Checker/releases/latest/download/LoL-Matchup-Checker.exe"><b>⬇ Download for Windows</b></a>
+  <a href="https://github.com/MrVaxiZ/Lol-Matchup-Checker/releases/latest/download/Peel.exe"><b>⬇ Download for Windows</b></a>
   &nbsp;·&nbsp; <a href="#-how-to-use">How to use</a>
   &nbsp;·&nbsp; <a href="#-ratings">Ratings</a>
   &nbsp;·&nbsp; <a href="#-faq">FAQ</a>
@@ -18,11 +19,20 @@
 
 ---
 
+<p align="center">
+  <img src="lol_matchup_checker/assets/zest-champ-select.webp" width="230" alt="Zest, an orange with long hair made of peel">
+</p>
+
+**Zest** says hi when you start the app, and on the front page she's somewhere else each time. On the live screen she shows at a glance what's going on: she sleeps until there's a champ select, looks at the picks with you, puts on a crown
+when you're far ahead, and cries when you lose. While you play she keeps still. You can turn her off under **⚙ Options**.
+
+---
+
 ## ⚡ Get started
 
 **You only need one file.**
 
-1. Download **[LoL-Matchup-Checker.exe](https://github.com/MrVaxiZ/Lol-Matchup-Checker/releases/latest/download/LoL-Matchup-Checker.exe)**.
+1. Download **[Peel.exe](https://github.com/MrVaxiZ/Lol-Matchup-Checker/releases/latest/download/Peel.exe)**.
 2. Double-click it.
 
 No Python and nothing else to install. A full matchup sheet takes seconds: the app reads u.gg's data directly.
@@ -69,7 +79,7 @@ your lane opponent locks in. You don't need to type anything.
   starts loading you can't change runes anymore, so they make room for the item build.
 - **Import into League:** one click makes that page your current one in the League client. With **Always import** it happens by
   itself after you lock in: once per champ select (and again if you choose another player), so it doesn't undo what you change
-  afterwards. The app keeps one page of its own there, called "LMC" and the champion, and only replaces that one. If all your
+  afterwards. The app keeps one page of its own there, called "Peel" and the champion, and only replaces that one. If all your
   pages are in use, it asks before it replaces one of yours. It's off until you switch it on.
 - **Build like one player:** pros build quite differently. Click **Like: all pros** (or **⚙ Options → Runes and items
   like**) and pick a player who plays that champion a lot, say RaiderGO for Darius or Agurin for Elise. You get their runes
@@ -164,7 +174,7 @@ close it, right-click the icon and choose **Quit**. It hardly uses any CPU while
   against GitHub's checksum, replaces the .exe and restarts, keeping your champions and settings. **Skip this
   version** stays quiet until the next one. It never asks, and never restarts, during champ select or a game.
 - A full run takes seconds, and every run gets u.gg's latest numbers.
-- Excel files go to **Documents\LoL Matchup Checker**.
+- Excel files go to **Documents\Peel** (or **Documents\LoL Matchup Checker**, if you already have that folder).
 
 ---
 
@@ -205,7 +215,7 @@ Every run downloads u.gg's latest data, so the numbers are always current. Live 
 
 | What | Where |
 |---|---|
-| Excel files | `Documents\LoL Matchup Checker` |
+| Excel files | `Documents\Peel` (`Documents\LoL Matchup Checker` if you had the app under its former name) |
 | Settings, champion icons, live data | `%LOCALAPPDATA%\lol-matchup-checker` |
 | What went wrong, if anything did | `%LOCALAPPDATA%\lol-matchup-checker\errors.txt` |
 
@@ -284,11 +294,11 @@ After `pip install -e .` the shortcuts `lol-matchup`, `lol-counters` and `lol-ma
 <details>
 <summary><b>Build the .exe</b></summary>
 
-- **On your PC:** double-click **`build_exe.cmd`**. It produces `dist\LoL Matchup Checker.exe` and runs a self-test.
-- **Publish a release:** commit your changes, then double-click **`release.cmd`** and type the new version (e.g. `2.1.0`). It updates the version number, commits, tags and pushes. GitHub Actions (`.github/workflows/build-exe.yml`) then builds the exe on Windows, writes the release notes (download section, your commit messages since the last version, a checksum) and publishes the release as `LoL-Matchup-Checker.exe`, which is the file the download link above points to.
+- **On your PC:** double-click **`build_exe.cmd`**. It produces `dist\Peel.exe` and runs a self-test.
+- **Publish a release:** commit your changes, then double-click **`release.cmd`** and type the new version (e.g. `2.1.0`). It updates the version number, commits, tags and pushes. GitHub Actions (`.github/workflows/build-exe.yml`) then builds the exe on Windows, writes the release notes (download section, your commit messages since the last version, a checksum) and publishes the release as `Peel.exe`, which is the file the download link above points to. The same file is there a second time as `LoL-Matchup-Checker.exe`: versions from before the new name look for that when they update, so don't delete it.
 - **VirusTotal scan (optional):** get a free API key at [virustotal.com](https://www.virustotal.com) (sign up, then your profile → *API key*) and add it on GitHub under **Settings → Secrets and variables → Actions → New repository secret** with the name `VT_API_KEY`. Every release then gets scanned, and the result with a link goes into the release notes. Without the secret, this step is skipped.
 
-The icon is drawn by `packaging/make_icon.py`. `"LoL Matchup Checker.exe" --selftest` writes `selftest.txt` listing what was bundled.
+The icon is drawn by `packaging/make_icon.py`, and Zest by `packaging/make_zest.py` and `packaging/make_zest_home.py`. `"Peel.exe" --selftest` writes `selftest.txt` listing what was bundled.
 </details>
 
 <details>
@@ -306,6 +316,7 @@ The icon is drawn by `packaging/make_icon.py`. `"LoL Matchup Checker.exe" --self
 lol_matchup_checker/
 ├── gui.py        desktop app
 ├── live_gui.py   live champ select screen (live.py: the draft and u.gg data, lcu.py: the League client)
+├── zest_gui.py   Zest, the mascot (zest_home.py: on the front page)
 ├── window.py     remembers the window's monitor, position and size
 ├── single.py     only one copy of the app at a time
 ├── updater.py    finds and installs new releases (update_gui.py: the pop-up)
@@ -323,8 +334,8 @@ lol_matchup_checker/
 ├── excel.py      Excel export
 ├── models.py     ratings, champion names
 ├── data.py       lanes, aliases, URLs, patches
-└── assets/       app icon
-packaging/        .exe build (PyInstaller spec, entry script, icon)
+└── assets/       app icon, Zest's pictures
+packaging/        .exe build (PyInstaller spec, entry script, icon, Zest)
 tests/            offline tests, no internet needed
 ```
 

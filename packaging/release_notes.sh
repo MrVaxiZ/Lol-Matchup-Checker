@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Writes the GitHub release text (Markdown) to stdout. Used by .github/workflows/build-exe.yml.
-#   bash packaging/release_notes.sh v2.1.0 dist/LoL-Matchup-Checker.exe
+#   bash packaging/release_notes.sh v2.1.0 dist/Peel.exe
 #
 # "What's new" is built from the commit messages since the previous version, so write commit
 # messages for players, e.g. "Add Ambessa alias", not "fix stuff". You can always edit the
@@ -24,7 +24,7 @@ else
 - 📊 **Matchup sheet**: your champions vs every laner, colour-coded, with a best pick per enemy
 - 🖱️ Click a rating like **D+** to highlight only those matchups
 - 💾 Saved results: re-runs on the same patch only load what's new
-- 📁 Everything is also saved to Excel in Documents\\LoL Matchup Checker"
+- 📁 Everything is also saved to Excel in Documents\\Peel"
 fi
 SHA256="$(sha256sum "$EXE" | cut -d' ' -f1)"
 SIZE_MB="$(( $(wc -c < "$EXE") / 1024 / 1024 ))"
@@ -32,13 +32,14 @@ SIZE_MB="$(( $(wc -c < "$EXE") / 1024 / 1024 ))"
 cat <<EOF
 ## ⬇️ Download
 
-### [**LoL-Matchup-Checker.exe**](${REPO}/releases/download/${TAG}/LoL-Matchup-Checker.exe) · Windows · ${SIZE_MB} MB
+### [**Peel.exe**](${REPO}/releases/download/${TAG}/Peel.exe) · Windows · ${SIZE_MB} MB
 
 Download it, double-click it, done. No Python and nothing else to install.
 
 > [!NOTE]
 > - Reads u.gg's data directly: a full matchup sheet takes seconds.
 > - **"Windows protected your PC"?** Click **More info → Run anyway**. The app isn't code-signed.
+> - \`LoL-Matchup-Checker.exe\` below is the same file under the app's former name: older versions look for it when they update.
 
 EOF
 # VirusTotal result written by packaging/virustotal_scan.py (only when the scan ran)
@@ -62,7 +63,7 @@ cat <<EOF
 
 \`SHA256: ${SHA256}\`
 
-Check it in PowerShell: \`Get-FileHash .\\LoL-Matchup-Checker.exe\`
+Check it in PowerShell: \`Get-FileHash .\\Peel.exe\`
 </details>
 
 ---

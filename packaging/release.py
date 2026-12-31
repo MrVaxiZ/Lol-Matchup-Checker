@@ -71,6 +71,9 @@ def main(argv: list[str]) -> int:
     if git("status", "--porcelain"):
         print("You have uncommitted changes. Commit (or stash) them first, then run this again.")
         return 1
+    if "packaging/Peel.spec" not in (ROOT / ".github" / "workflows" / "build-exe.yml").read_text(encoding="utf-8"):
+        print("GitHub would still build the app under its former name, and fail. Replace .github\\workflows\\build-exe.yml with the new one first.")
+        return 1
 
     if version == current:
         # The version was already bumped but the release never reached GitHub (e.g. the push failed):
@@ -92,7 +95,7 @@ def main(argv: list[str]) -> int:
         git("add", *(str(p.relative_to(ROOT)) for p in VERSION_FILES))
         git("commit", "-m", f"Release {tag}")
 
-    git("tag", "-a", tag, "-m", f"LoL Matchup Checker {tag}")
+    git("tag", "-a", tag, "-m", f"Peel {tag}")
     branch = git("rev-parse", "--abbrev-ref", "HEAD")
     print(f"Pushing {branch} and {tag}...")
     git("push", "--set-upstream", "origin", branch)  # works even if the branch was never linked to GitHub
