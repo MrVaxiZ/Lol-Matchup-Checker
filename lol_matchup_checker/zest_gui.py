@@ -1,7 +1,8 @@
 """Zest, the orange with the long peel hair: she shows at a glance what's going on.
 
 She sleeps until there's a champ select, looks at the picks with you, cheers, cries, and so on. While you play she keeps
-still. Her pictures (assets/zest-<mood>.webp, drawn by packaging/make_zest.py) are read one at a time while she's moving,
+still. On the other pages she searches, takes notes or runs along. (On the front page: zest_home.py.) Her pictures
+(assets/zest-<mood>.webp, drawn by packaging/make_zest.py and make_zest_home.py) are read one at a time while she's moving,
 so nothing ever waits for her, and she stops when nobody can see her. Whatever goes wrong with her: the app goes on without.
 """
 
@@ -11,16 +12,17 @@ import io
 import sys
 import time
 import tkinter as tk
+from collections.abc import Callable
 
 from .gui import C, asset
 
 EVERY_MS = 50
-STILL = {"behind"}  # one picture
-ONCE = {"far-ahead"}  # moves once, then keeps still: you're playing
+ONCE = {"far-ahead", "ready"}  # moves once, then keeps still: you're playing, or reading
 
 
 class Zest:
-    """One label that's put wherever there's room for her."""
+    """One label that's put wherever there's room for her. `screen` knows where (zest_spot), whether it's still open
+    (current), and what she has already done there once (done_once)."""
 
     def __init__(self, screen):
         self.screen, self.app, self.px = screen, screen.app, screen.px
@@ -72,7 +74,7 @@ class Zest:
 
     def _settle(self) -> None:
         self.looking = None
-        if not self.mood or not self.label.winfo_exists() or self.app.live_screen is not self.screen:
+        if not self.mood or not self.label.winfo_exists() or not self.screen.current():
             return
         try:
             height, color, spot = self.screen.zest_spot(self.mood)
@@ -101,7 +103,7 @@ class Zest:
         self.size = max(1, round(self.film.width * height / self.film.height)), height
         self.back = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
         self.label.configure(bg=color)
-        if self.mood in ONCE and (again or self.screen.s.boss_shown):
+        if self.mood in ONCE and (again or self.mood in self.screen.done_once()):
             self._read(0)
             self.film = None
         self._step()
@@ -119,7 +121,7 @@ class Zest:
 
     def _step(self) -> None:
         self.next = None
-        if self.app.live_screen is not self.screen:
+        if not self.screen.current():
             return
         started = time.perf_counter()
         try:
@@ -132,7 +134,7 @@ class Zest:
             if self.film is None and len(self.pictures) == 1:
                 return  # a still one
             if self.shown[0] in ONCE and self.film is None and self.at == len(self.pictures) - 1:
-                self.screen.s.boss_shown = True
+                self.screen.done_once().add(self.shown[0])
                 self.label.configure(image=self.pictures[0])
                 del self.pictures[1:]
                 return
@@ -149,3 +151,19 @@ class Zest:
         if self.next:
             self.app.root.after_cancel(self.next)
             self.next = None
+
+
+class PageZest:
+    """Zest on a page without a class of its own (gui.py). spot(mood) says where she goes: (height, color behind her,
+    place options), or a height of 0 if there's no room."""
+
+    def __init__(self, app, spot: Callable[[str], tuple[int, str, tuple]]):
+        self.app, self.px, self.zest_spot = app, app.px, spot
+        self._once: set[str] = set()
+        self.zest = Zest(self)
+
+    def current(self) -> bool:
+        return self.app.page_zest is self
+
+    def done_once(self) -> set[str]:
+        return self._once

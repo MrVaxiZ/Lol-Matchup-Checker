@@ -65,6 +65,9 @@ def selftest() -> int:
         __import__("lol_matchup_checker.gui", fromlist=["asset"]).asset("zest-waiting.webp")).convert("RGBA").size)
     check("Zest on the front page", lambda: __import__("lol_matchup_checker.zest_home", fromlist=["x"]) and len(__import__("json").loads(
         __import__("lol_matchup_checker.gui", fromlist=["asset"]).asset("home.json").read_text(encoding="utf-8"))))
+    check("Zest on the other pages", lambda: [__import__("PIL.Image", fromlist=["x"]).open(
+        __import__("lol_matchup_checker.gui", fromlist=["asset"]).asset(f"zest-{mood}.webp")).convert("RGBA").width
+        for mood in ("seek", "notes", "loading", "ready", "calm")])
     check("window icon", lambda: __import__("lol_matchup_checker.gui", fromlist=["asset"]).asset("icon.png").exists() or 1 / 0)
 
     def online(label, fn):  # only for information: being offline isn't a broken build

@@ -95,7 +95,7 @@ def test_moods(app, live):  # noqa: F811
     assert mood(app) == "champ-select"
     live.forget_game()
     in_game(app, 700)
-    assert mood(app) == ""  # nothing special
+    assert mood(app) == "calm"  # nothing special
     in_game(app, 700, theirs=(9, 90, 4, 0))
     assert mood(app) == "behind"
     in_game(app, 700, items=STRONG)
@@ -103,11 +103,11 @@ def test_moods(app, live):  # noqa: F811
     live.game.lost = True
     assert mood(app) == "disconnected"
     live.game.lost, live.phase, live.over = False, "EndOfGame", True
-    assert mood(app) == ""  # nobody knows yet
+    assert mood(app) == "calm"  # nobody knows yet
     live.handle("result", True, 0.0)
     assert mood(app) == "win"
     live.handle("result", False, 0.0)  # it can't be both
-    assert mood(app) == ""
+    assert mood(app) == "calm"
     live.won = False
     assert mood(app) == "lose"
     live.mascot.set(False)
@@ -127,7 +127,7 @@ def test_far_ahead_doesnt_flicker(app, live):  # noqa: F811
     assert mood(app) == "far-ahead"
     live.was_ahead = False
     live.game.enemies[0].items[:] = [ITEM[x] for x in STRONG]
-    assert mood(app) == ""
+    assert mood(app) == "calm"
 
 
 def test_moves_only_when_she_should(app, live):  # noqa: F811
@@ -144,7 +144,7 @@ def test_moves_only_when_she_should(app, live):  # noqa: F811
     settle(app, lambda: zest.shown and zest.shown[0] == "behind" and zest.next is None and len(zest.pictures) == 1)
     in_game(app, 700, items=STRONG)
     app.live_screen.redraw()
-    settle(app, lambda: live.boss_shown)  # once, then only the pose is left
+    settle(app, lambda: "far-ahead" in live.zest_did)  # once, then only the pose is left
     assert zest.next is None and len(zest.pictures) == 1 and zest.label.winfo_ismapped() and not zest.broken
 
 

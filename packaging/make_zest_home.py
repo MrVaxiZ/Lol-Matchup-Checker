@@ -5,7 +5,7 @@
 Writes lol_matchup_checker/assets/home-<what>.webp and home.json (where each of them goes: x, y, width, height).
 Peek, the hellos, sit and slide belong to the logo (128 x 128, x and y are from its top left corner): what's hidden behind it
 is cut out, so the app only has to lay the pictures over it. Rope, hoop and swing are loops for anywhere on the page: x and y
-are from the point she stands on, or the one the swing hangs from.
+are from the point she stands on, or the one the swing hangs from. And zest-<mood>.webp for the other pages (PAGES).
 """
 import io
 import json
@@ -17,7 +17,7 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from make_zest import CR, G1, INK, MOUTH, O, OD, S, C, bez, eyes, head, limb, line, placed, ribbon, shoe, spot  # noqa: E402
+from make_zest import CR, G1, INK, MOUTH, O, OD, S, C, bez, eyes, head, limb, line, placed, ribbon, shoe, spot, star  # noqa: E402
 
 W, H, LEFT, TOP, SIZE = 560, 200, 216, 60, 128  # the stage, and the logo on it
 OVER = 18  # room above it, for when she jumps
@@ -277,7 +277,94 @@ def slide(t):
     return "", shade(p["x"], max(0, k)) + ramp + zest(p)
 
 
-FILMS = {"peek": (peek, 2.5), "hi": (hello("Hi!"), 2.95), "zest": (hello("Hi! I'm Zest!"), 2.95), "sit": (sitting, .25),
+# ---- on the other pages: these are zest-<mood>.webp, like the ones of make_zest.py, and shown by zest_gui.py
+
+def seek(t):
+    """3.2 s a loop, on "Find counters": she looks around with a magnifying glass."""
+    u = S(t / 3.2)
+    side = math.copysign(abs(u) ** .5, u)  # she stays a while on each side
+    step = abs(S(t / .8))
+    hand = (548, 236 + 3 * S(t / 1.6))
+    lens = (466 + 3 * side, 178 + 2 * S(t / 1.6))
+    p = {**STAND, "x": AT[0] - 7 * side, "y": GROUND - 2.5 * step, "rot": 6 * side, "look": (3.2 * side, 0), "mouth": "ooh" if t % 1.6 < 1.1 else "smile", "bow": 8 * S(t / 1.6 - .1),
+         "h1": (292 + 8 * side, 150), "h2": (314 + 20 * side, 256), "h3": (288 + 34 * side, 300), "rq": (560, 262), "rp": hand, "lq": (334, 226), "lp": (350, 246)}
+    p["open"] = max(.05, min(1, abs(t - 2.45) / .08))
+    x, y = lens
+    eye = (f'<g transform="translate({x:.1f} {y:.1f}) scale(1.45) translate(-460 -176)"><ellipse cx="460" cy="176" rx="11.5" ry="{15 * p["open"]:.1f}" fill="{INK}"/>'
+           f'<circle cx="{463.5 + p["look"][0]:.1f}" cy="170" r="{4.8 * p["open"]:.1f}" fill="#fff"/><circle cx="{456.5 + p["look"][0]:.1f}" cy="182" r="{2.4 * p["open"]:.1f}" fill="#fff"/></g>')
+    p["held"] = (line(f"M{x + 21:.1f} {y + 21:.1f} L{hand[0]:.1f} {hand[1]:.1f}", "#7a4a22", 11) + f'<circle cx="{x:.1f}" cy="{y:.1f}" r="29" fill="#fff8ea" stroke="#c8aa6e" stroke-width="7"/>' + eye
+                 + line(f"M{x - 18:.1f} {y - 8:.1f} q4 -9 12 -12", "#ffffff", 4) + f'<circle cx="{hand[0]:.1f}" cy="{hand[1]:.1f}" r="9" fill="{O}"/>')
+    return "", shade(p["x"], 1.25) + zest(p)
+
+
+GRADES = ("#3d7be0", "#2a9461", "#90b53d", "#ddb03c", "#d0435a")
+
+
+def notes(t):
+    """3 s a loop, on "Matchup sheet": she fills in a sheet, and is happy with it."""
+    writing = 1 - ease((t - 2.0) / .15) + ease((t - 2.85) / .15)
+    w = S(t / .3) * writing
+    glad = ease((t - 2.05) / .2) * (1 - ease((t - 2.8) / .2))
+    p = {**STAND, "x": AT[0], "y": GROUND - 5 * abs(S((t - 2.05) / .8)) * glad, "rot": -3 + 5 * glad, "eyes": "happy" if .5 < glad else "open", "look": (1.5, 4), "mouth": "open" if glad > .5 else "smile", "bow": 4 * w + 14 * glad,
+         "h2": (314 + 3 * w, 258), "h3": (288 + 5 * w, 306)}
+    p["open"] = max(.05, min(1, abs(t - 1.1) / .08))
+    cells = ""
+    for r in range(3):
+        for c in range(4):
+            done = r * 4 + c <= t / 2.0 * 12 if t < 2.9 else False
+            cells += f'<rect x="{c * 19 - 38}" y="{r * 15 - 16}" width="16" height="11" rx="2" fill="{GRADES[(r * 7 + c * 3) % 5] if done else "#d9d2c4"}"/>'
+    at = min(11, int(t / 2.0 * 12))
+    px, py = (at % 4) * 19 - 30, (at // 4) * 15 - 10
+    board = (f'<g transform="translate(436 262) rotate(-5)"><rect x="-50" y="-36" width="100" height="72" rx="7" fill="#7a4a22"/><rect x="-44" y="-26" width="88" height="57" rx="3" fill="#fffaf0"/>'
+             f'<rect x="-14" y="-42" width="28" height="12" rx="4" fill="#c3ccd6"/>{cells}</g>')
+    tip = (436 + px + 3 * w + 26 * glad, 262 + py + 2 * w - 34 * glad)
+    hand = tip[0] + 24, tip[1] - 6
+    p["rq"], p["rp"], p["lq"], p["lp"] = (556, 236), hand, (338, 250), (386, 268)
+    pencil = line(f"M{tip[0]:.1f} {tip[1]:.1f} l30 -26", "#ffcf4a", 8) + line(f"M{tip[0]:.1f} {tip[1]:.1f} l5 -4.500", INK, 5)
+    p["held"] = board + f'<circle cx="386" cy="266" r="9" fill="{O}"/>' + pencil + f'<circle cx="{hand[0]:.1f}" cy="{hand[1]:.1f}" r="9" fill="{O}"/>'
+    return "", shade(p["x"], 1.25) + zest(p)
+
+
+def jog(t):
+    """1 s a loop (two strides), while something loads: she runs for it."""
+    f = t / .5
+    s, c = S(f), C(f)
+    bob = abs(S(f / 1 + .12))
+    p = {**STAND, "face": 1, "x": AT[0], "y": GROUND - 9 * bob, "rot": 9, "eyes": "open", "look": (4, 0), "mouth": "open", "bow": 8 * S(2 * f),
+         "lf": (432 + 52 * s, 292 - 26 * max(0, c), 34 * c), "rf": (438 - 52 * s, 292 - 26 * max(0, -c), -34 * c),
+         "lq": (334, 226), "lp": (352 - 26 * s, 236 - 14 * abs(s)), "rq": (536, 226), "rp": (528 + 24 * s, 226 - 14 * abs(s)),
+         "h1": (300, 104 + 8 * S(2 * f)), "h2": (240, 176 + 16 * S(2 * f - .15)), "h3": (160, 128 + 24 * S(2 * f - .3)), "turns": 3, "r": 40, "w": 38}
+    dust = ""
+    for i in range(3):
+        u = (2 * f + i / 3) % 1
+        dust += f'<circle cx="{AT[0] - 14 - 40 * u:.1f}" cy="{GROUND - 2 - 8 * u:.1f}" r="{1.5 + 3.5 * u:.1f}" fill="{CR}" opacity="{.5 * (1 - u):.2f}"/>'
+    return "", shade(p["x"], 1.15 - .3 * bob) + dust + zest(p)
+
+
+def ready(t):
+    """1.9 s, when the results are there: a jump, and she presents them. It starts and ends with how she stays."""
+    show = {**STAND, "x": AT[0], "rq": (548, 214), "rp": (590, 186), "lq": (326, 214), "lp": (356, 236), "eyes": "open", "mouth": "open", "rot": 4}
+    up = {"eyes": "happy", "lq": (322, 196), "lp": (316, 142), "rq": (546, 194), "rp": (550, 140), "rot": 0}
+    p = play(t, [(0, show), (.22, {**up, "sy": .84, "sx": 1.10, "lp": (330, 240), "rp": (534, 240), "lq": (322, 222), "rq": (546, 222)}),
+                 (.42, {**up, "y": GROUND - 36, "sy": 1.06, "sx": .97, "lf": (376, 282, 34), "rf": (490, 282, -34), "h1": (300, 170), "h2": (300, 270), "h3": (268, 320)}),
+                 (.62, {"y": GROUND, "lf": (388, 295, 0), "rf": (478, 295, 0), "sy": .88, "sx": 1.08, "h1": (292, 120), "h2": (306, 220), "h3": (270, 230)}),
+                 (.80, {"sy": 1.03, "sx": .98, "h1": (292, 150), "h2": (314, 258), "h3": (288, 306)}), (1.15, {"sy": 1, "sx": 1}), (1.40, show), (1.9, {})])
+    p.update(eyes="happy" if .15 < t < 1.25 else "open", mouth="open")
+    if t > 1.4:
+        p["open"] = max(.05, min(1, abs(t - 1.62) / .08))
+    u = (t - .35) / .8
+    sparks = "".join(star(AT[0] + x * (.6 + .4 * u), y - 10 * u, 7 * math.sin(math.pi * u)).replace(CR, "#ffcf4a") for x, y in ((-62, 70), (60, 62), (-44, 34), (48, 24), (4, 12))) if 0 < u < 1 else ""
+    return "", shade(p["x"], 1.25 - (GROUND - p["y"]) / 60) + zest(p) + sparks
+
+
+def calm(t):
+    """One picture: she sits there, for whenever there's nothing special."""
+    return "", shade(AT[0], 1.25) + zest({**SIT, "x": AT[0]})
+
+
+PAGES = {"seek": (seek, 3.2), "notes": (notes, 3.0), "loading": (jog, 1.0), "ready": (ready, 1.9), "calm": (calm, .05)}
+
+FILMS = {**PAGES, "peek": (peek, 2.5), "hi": (hello("Hi!"), 2.95), "zest": (hello("Hi! I'm Zest!"), 2.95), "sit": (sitting, .25),
          "slide": (slide, 4.05),
          "swing": (swing, 1.8), "rope": (rope, 5.2), "hoop": (hoop, 3.1)}
 FROM = {"swing": HANGS, "rope": AT, "hoop": AT}  # the others: the logo
@@ -309,19 +396,26 @@ def film(pool, name):
     return pool.map(picture, [(name, i) for i in range(round(FILMS[name][1] * FPS))], 4)
 
 
+def cut(frames):
+    """Only the part where something is, in whole points on the stage: (pictures, x, y, width, height)"""
+    boxes = [b for f in frames if (b := f.getbbox())]
+    step = round(2 * SCALE)
+    x0, y0 = min(b[0] for b in boxes) // step * step, min(b[1] for b in boxes) // step * step
+    x1, y1 = -(-max(b[2] for b in boxes) // step) * step, -(-max(b[3] for b in boxes) // step) * step
+    return [f.crop((x0, y0, x1, y1)) for f in frames], *(round(v / SCALE) for v in (x0, y0, x1 - x0, y1 - y0))
+
+
 if __name__ == "__main__":
     assets = Path(__file__).resolve().parent.parent / "lol_matchup_checker" / "assets"
-    places = {}
+    only = sys.argv[1:]  # e.g. "seek notes" while you're working on those
+    places = json.loads((assets / "home.json").read_text(encoding="utf-8")) if only else {}
     with Pool() as pool:
-        for name in FILMS:
-            frames, (left, top) = film(pool, name), FROM.get(name, (LEFT, TOP))
-            boxes = [b for f in frames if (b := f.getbbox())]
-            step = round(2 * SCALE)  # to whole points on the stage, so it fits exactly
-            x0, y0 = min(b[0] for b in boxes) // step * step, min(b[1] for b in boxes) // step * step
-            x1, y1 = -(-max(b[2] for b in boxes) // step) * step, -(-max(b[3] for b in boxes) // step) * step
-            frames = [f.crop((x0, y0, x1, y1)) for f in frames]
-            path = assets / f"home-{name}.webp"
+        for name in only or FILMS:
+            frames, x, y, w, h = cut(film(pool, name))
+            path = assets / (f"zest-{name}.webp" if name in PAGES else f"home-{name}.webp")
             frames[0].save(path, save_all=True, append_images=frames[1:], duration=1000 // FPS, loop=0, quality=70, alpha_quality=65, method=4)
-            places[name] = [round(x0 / SCALE) - left, round(y0 / SCALE) - OVER - top, round((x1 - x0) / SCALE), round((y1 - y0) / SCALE)]
+            if name not in PAGES:
+                left, top = FROM.get(name, (LEFT, TOP))
+                places[name] = [x - left, y - OVER - top, w, h]
             print(f"{path.name}: {len(frames)} pictures, {frames[0].width}x{frames[0].height}, {path.stat().st_size // 1024} KB")
     (assets / "home.json").write_text(json.dumps(places) + "\n", encoding="utf-8")

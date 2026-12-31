@@ -24,7 +24,7 @@
 </p>
 
 **Zest** says hi when you start the app, and on the front page she's somewhere else each time. On the live screen she shows at a glance what's going on: she sleeps until there's a champ select, looks at the picks with you, puts on a crown
-when you're far ahead, and cries when you lose. While you play she keeps still. You can turn her off under **⚙ Options**.
+when you're far ahead, and cries when you lose. While you play she keeps still. On the other pages she looks for counters with you, runs while your results load and cheers when they're ready. You can turn her off under **⚙ Options**.
 
 ---
 
@@ -50,6 +50,8 @@ No Python and nothing else to install. A full matchup sheet takes seconds: the a
 | **3. Pick champions** | Click the icons, or type to search (`j4`, `robal`, `ksante` work too) and press **Enter**. |
 | **4. Press START** | Watch the progress and the log. **Stop** cancels the run. |
 | **5. Read the results** | Click a grade like **S** to highlight only those; click it again to show all. **Open Excel** opens the saved file. |
+
+**Back and forward:** the side buttons of your mouse (4 and 5) go back to the page you were on and forward again, like in a browser. Your last results are kept too.
 
 ### ◉ Live champ select
 

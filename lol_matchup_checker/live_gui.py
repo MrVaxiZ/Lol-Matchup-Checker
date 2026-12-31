@@ -168,7 +168,8 @@ class LiveState:
         self.game: Game | None = None  # who has what. Stays after the game, until the next champ select or "Refresh"
         self.over = False  # that game is over, for sure
         self.won: bool | None = None  # and whether you won it. None: not known for sure
-        self.was_ahead = self.boss_shown = False  # far ahead a moment ago; Zest has shown off about it in this game
+        self.was_ahead = False  # far ahead a moment ago
+        self.zest_did: set[str] = set()  # what Zest does only once in a game
         self.latest_game: Game | None = None  # the same, but not forgotten: to know a new one from the same one again
         self.quest_boots = QuestBoots()
         self.last_draft: Draft | None = None  # the champ select this game came from
@@ -462,7 +463,7 @@ class LiveState:
     def forget_game(self) -> None:
         self.game, self.over, self.won = None, False, None
         self.was_behind, self.their_damage = False, None
-        self.was_ahead = self.boss_shown = False
+        self.was_ahead, self.zest_did = False, set()
 
     def phase_changed(self, phase: str) -> None:
         """What's shown of a game stays when it's over or the connection is lost, until a new one starts."""
@@ -493,7 +494,7 @@ class LiveState:
                 game.clock < last.clock - 60):  # another game
             self.timers.clear()
             self.was_behind, self.their_damage = False, None
-            self.won, self.was_ahead, self.boss_shown = None, False, False
+            self.won, self.was_ahead, self.zest_did = None, False, set()
             self.quest_boots = QuestBoots()
         self.quest_boots.follow(game, self.builds.items if self.builds else None)
         self.game = self.latest_game = game
@@ -513,21 +514,21 @@ class LiveState:
         self.won = won if self.won in (None, won) else None
 
     def mood(self, situation: Situation | None) -> str:
-        """What Zest is up to: one of her pictures' names, or "" if she isn't there."""
+        """What Zest is up to: one of her pictures' names, or "" if she's switched off."""
         if not self.mascot.get():
             return ""
         if self.phase == "ChampSelect":
-            return "champ-select" if self.draft or self.last_draft else ""
+            return "champ-select"
         if self.game and self.over:
-            return {True: "win", False: "lose"}.get(self.won, "")
+            return {True: "win", False: "lose"}.get(self.won, "calm")
         if not situation:
-            return "" if self.playing() else "waiting"
+            return "calm" if self.playing() else "waiting"
         if self.stage() == "Disconnected":
             return "disconnected"
         if situation.gold is None or not self.builds.items:
-            return ""  # still loading
+            return "calm"  # still loading
         self.was_ahead = far_ahead(situation, self.builds.items, self.was_ahead)
-        return "behind" if situation.behind else "far-ahead" if self.was_ahead else ""
+        return "behind" if situation.behind else "far-ahead" if self.was_ahead else "calm"
 
     def refresh(self) -> None:
         """Start afresh: forget a game that's over or gone, ask League for everything again, and try the sites again."""
@@ -879,6 +880,12 @@ class LiveScreen:
         if self.app.live_screen is self and self.right.widget.winfo_width() > 1:
             self._measured(self.right.widget.winfo_width(), self.right.widget.winfo_height())
 
+    def current(self) -> bool:
+        return self.app.live_screen is self
+
+    def done_once(self) -> set[str]:
+        return self.s.zest_did
+
     def zest_spot(self, mood: str) -> tuple[int, str, tuple]:
         """Where there's room for Zest: (her height, the color behind her, where to put her). As big as fits: in the middle
         of an empty screen or card, else in the free corner below what's on the right, else in the bar at the top."""
@@ -893,7 +900,7 @@ class LiveScreen:
             return px(ZEST_MIDDLE), C["panel"], (("in_", self.empty_middle.widget), ("relx", 0.5), ("rely", 0.5), ("x", 0), ("y", 0), ("anchor", "center"))
         elif right.winfo_height() - right.winfo_reqheight() >= px(ZEST_CORNER + 14) and not any(
                 n.where.get("side") == "bottom" or n.where.get("expand") for n in self.right.shown):
-            return px(ZEST_CORNER), C["panel"], (("in_", right), ("relx", 1.0), ("rely", 1.0), ("x", -px(14)), ("y", -px(8)), ("anchor", "se"))
+            return px(80 if mood == "calm" else ZEST_CORNER), C["panel"], (("in_", right), ("relx", 1.0), ("rely", 1.0), ("x", -px(14)), ("y", -px(8)), ("anchor", "se"))
         gap = self.refresh_btn.winfo_x() - self.status_lbl.winfo_x() - self.status_lbl.winfo_reqwidth()
         if gap < px(100):
             return 0, "", ()
@@ -1103,7 +1110,7 @@ class LiveScreen:
         self.redraw()
 
     def leave(self) -> None:
-        self.app.show_home()
+        self.app.go_up()
 
     def keep_skills(self, keep: bool) -> None:
         self.s.skill_asked = True

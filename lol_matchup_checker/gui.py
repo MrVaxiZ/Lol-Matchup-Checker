@@ -23,6 +23,7 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import tkinter as tk
@@ -393,6 +394,11 @@ class IconStore:
 
 # ------------------------------------------------------------------ small widgets
 
+def wheel_is_buttons(widget: tk.Misc) -> bool:
+    """On Linux the wheel comes as mouse buttons 4 and 5. On Windows those are the two at the side: back and forward."""
+    return widget.tk.call("tk", "windowingsystem") == "x11"
+
+
 class ScrollFrame(tk.Frame):
     """A vertically scrollable frame; put children in `.inner`."""
 
@@ -413,12 +419,14 @@ class ScrollFrame(tk.Frame):
     def _wheel(self, on: bool) -> None:
         if on:
             self.bind_all("<MouseWheel>", self._on_wheel)
-            self.bind_all("<Button-4>", lambda e: self.canvas.yview_scroll(-3, "units"))
-            self.bind_all("<Button-5>", lambda e: self.canvas.yview_scroll(3, "units"))
+            if wheel_is_buttons(self):
+                self.bind_all("<Button-4>", lambda e: self.canvas.yview_scroll(-3, "units"))
+                self.bind_all("<Button-5>", lambda e: self.canvas.yview_scroll(3, "units"))
         else:
             self.unbind_all("<MouseWheel>")
-            self.unbind_all("<Button-4>")
-            self.unbind_all("<Button-5>")
+            if wheel_is_buttons(self):
+                self.unbind_all("<Button-4>")
+                self.unbind_all("<Button-5>")
 
     def _on_wheel(self, event) -> None:
         if self.canvas.yview() != (0.0, 1.0):
@@ -426,6 +434,16 @@ class ScrollFrame(tk.Frame):
 
     def to_top(self) -> None:
         self.canvas.yview_moveto(0)
+
+
+@dataclass
+class Run:
+    """One run of "Find counters" or "Matchup sheet", kept so you can come back to its results."""
+    mode: str
+    names: list[str]
+    lines: list[tuple[str, str | None]] = field(default_factory=list)  # what the terminal said
+    outcome: tuple[int, dict, bool] | None = None  # (exit code, results, stopped) once it's done
+    took: str = ""
 
 
 class ChampionGrid:
@@ -597,6 +615,7 @@ class FlatButton(tk.Label):
 NEWS = "<<News>>"
 MAX_ERRORS_SIZE = 200_000  # of errors.txt, then it starts again
 REFRESH_HOURS = 6
+MOST_PAGES = 30  # to go back to
 
 
 def note_error(kind, error, trace) -> None:
@@ -855,6 +874,12 @@ class App:
         self.screen.pack(fill="both", expand=True)
         self.catalog.start()
         self.home_logo = self.home_zest = None  # on the front page
+        self.page_zest = None  # Zest on "Find counters", "Matchup sheet" and their results
+        self.page_mood = ""
+        self.trail: list[tuple[str, Run | None]] = []  # the pages you've been on, for the mouse's back and forward buttons
+        self.here = -1  # which one of them this is
+        self.travelling = False
+        self.run_shown: Run | None = None
         self.said_hi = False  # Zest, since the app was started
         self.zest_was = "", ""  # where she was on the front page the last time, and what she did there
         self.start_live = tk.BooleanVar(value=self.settings.data.get("start_screen") == "live")
@@ -866,6 +891,7 @@ class App:
             root.attributes("-topmost", True)
         root.bind(NEWS, lambda e: self._look())
         bind_window(root, "<Map>", self._on_screen_again)
+        self._bind_side_buttons()
         root.after(10, self._poll)
         root.after(300, self.follow_league)  # after the window is up, so it doesn't slow the start down
         from .update_gui import Updates
@@ -886,10 +912,14 @@ class App:
             self.live_screen.zest.wake()
         elif self.home_zest:
             self.home_zest.wake()
+        elif self.page_zest:
+            self.page_zest.zest.wake()
 
     def mascot_changed(self) -> None:
-        """Zest was switched on or off (or the front page has just opened)."""
+        """Zest was switched on or off (or the page has just opened)."""
         wanted = self.live.mascot.get() if self.live else (self.settings.data.get("live") or {}).get("mascot", True)
+        if self.page_zest:
+            self.page_zest.zest.feel(self.page_mood if wanted else "")
         if self.home_logo is None or bool(wanted) == bool(self.home_zest):
             return
         if wanted:
@@ -898,6 +928,72 @@ class App:
         else:
             self.home_zest.stop()
             self.home_zest = None
+
+    # ---------------------------------------------------------------- back and forward
+
+    def _bind_side_buttons(self) -> None:
+        """The two buttons at the side of the mouse, as in a browser."""
+        pairs = ((8, 9),) if wheel_is_buttons(self.root) else ((4, 5), (8, 9))  # (8 and 9: from Tk 9 on, and on Linux)
+        for pair in pairs:
+            for number, step in zip(pair, (-1, 1)):
+                with contextlib.suppress(tk.TclError):  # this Tk doesn't know so many buttons
+                    self.root.bind(f"<Button-{number}>", lambda e, step=step: self.travel(step))
+
+    def _visited(self, page: str, run: Run | None = None) -> None:
+        """A page opens. Unless you came here with back or forward, whatever was ahead is forgotten."""
+        if self.travelling or self.here >= 0 and self.trail[self.here] == (page, run):
+            return
+        self.trail[self.here + 1:] = [(page, run)]
+        del self.trail[:-MOST_PAGES]
+        self.here = len(self.trail) - 1
+
+    def travel(self, step: int) -> None:
+        """-1: back to the page before, 1: forward again."""
+        if self.running:  # as with "Back": stop it first
+            return
+        if 0 <= self.here + step < len(self.trail):
+            self._open(self.here + step)
+        elif step < 0:
+            self.go_up()
+
+    def go_up(self) -> None:
+        """"Back" at the top: to the page this one belongs to. "Forward" brings you back here."""
+        page, run = self.trail[self.here]
+        if page == "home":
+            return
+        above = (run.mode if run else "home"), None
+        if self.here > 0 and self.trail[self.here - 1] == above:
+            self._open(self.here - 1)
+        else:
+            self.trail[self.here:] = [above, (page, run)]
+            self._open(self.here)
+
+    def _open(self, place: int) -> None:
+        self.here = place
+        page, run = self.trail[place]
+        self.travelling = True
+        try:
+            if run:
+                self.show_run(run)
+            elif page == "live":
+                self.show_live()
+            elif page == "home":
+                self.show_home()
+            else:
+                self.show_setup(page)
+        finally:
+            self.travelling = False
+
+    def _zest_here(self, mood: str, spot: Callable[[str], tuple[int, str, tuple]]) -> None:
+        """Zest on this page."""
+        from .zest_gui import PageZest
+        self.page_mood = mood
+        self.page_zest = PageZest(self, spot)
+        self.mascot_changed()
+
+    def _zest_feels(self, mood: str) -> None:
+        self.page_mood = mood
+        self.mascot_changed()
 
     def px(self, n: float) -> int:
         return int(n * self.scale)
@@ -924,6 +1020,9 @@ class App:
         if self.home_zest:
             self.home_zest.stop()
         self.home_zest = self.home_logo = None
+        if self.page_zest:
+            self.page_zest.zest.hide()
+        self.page_zest, self.run_shown = None, None
         for w in self.screen.winfo_children():
             w.destroy()
         self.grid = None
@@ -1198,10 +1297,12 @@ class App:
         self.settings.put("start_screen", "live" if self.start_live.get() else "home")
 
     def show_live(self) -> None:
+        self._visited("live")
         from .live_gui import LiveScreen
         self.live_screen = LiveScreen(self)
 
     def show_home(self) -> None:
+        self._visited("home")
         self.live_screen = None
         self._clear()
         wrap = tk.Frame(self.screen, bg=C["bg"])
@@ -1282,12 +1383,13 @@ class App:
         return bar
 
     def show_setup(self, mode: str) -> None:
+        self._visited(mode)
         self.mode = mode
         self.selected = self.sel_by_mode[mode]
         self.lane = self.lane_by_mode[mode]
         self._clear()
         counters_mode = mode == "counters"
-        self._top_bar("Find counters" if counters_mode else "Matchup sheet", self.show_home)
+        self._top_bar("Find counters" if counters_mode else "Matchup sheet", self.go_up)
 
         body = tk.Frame(self.screen, bg=C["bg"])
         body.pack(fill="both", expand=True, padx=self.px(18), pady=(self.px(12), 0))
@@ -1373,6 +1475,16 @@ class App:
         self.start_hint = tk.Label(go, text="", fg=C["muted"], bg=C["panel"], font=self.f["small"])
         self.start_hint.pack(pady=(self.px(3), 0))
         self._refresh_selection()
+
+        def spot(_mood: str) -> tuple[int, str, tuple]:
+            """Right of the lanes, above the search."""
+            room = row.winfo_y() - self.px(4)
+            free = body.winfo_width() - lanes.winfo_reqwidth()
+            if room < self.px(60) or free < self.px(170):
+                return 0, "", ()
+            return min(room, self.px(104)), C["bg"], (("in_", row), ("relx", 1.0), ("rely", 0.0), ("x", -self.px(6)), ("y", -self.px(2)), ("anchor", "se"))
+        self._zest_here("seek" if counters_mode else "notes", spot)
+        body.bind("<Configure>", self._zest_moves)
 
     def _step(self, parent, num, text) -> None:
         row = tk.Frame(parent, bg=C["bg"])
@@ -1541,10 +1653,20 @@ class App:
         self.job = Job(self.mode, argv, self.events, {c["key"]: c["name"] for c in self.champions})
         self.job.start()
 
-    def show_run(self) -> None:
+    def _zest_moves(self, _event=None) -> None:
+        if self.page_zest:
+            self.page_zest.zest.look_around()
+
+    def show_run(self, old: Run | None = None) -> None:
+        """A run that starts now, or an old one with its results."""
+        run = old or Run(self.mode, list(self.selected))
+        self.mode = run.mode
+        self._visited("run", run)
         self._clear()
-        title = ("Counters: " if self.mode == "counters" else "Matchups: ") + ", ".join(self.selected)
-        bar = self._top_bar(title if len(title) < 60 else title[:57] + "…", lambda: self.show_setup(self.mode))
+        self.run_shown = run
+        title = ("Counters: " if self.mode == "counters" else "Matchups: ") + ", ".join(run.names)
+        title = title if len(title) < 60 else title[:57] + "…"
+        bar = self._top_bar(title, self.go_up)
         self.back_btn.set_enabled(False)
 
         self.stop_btn = FlatButton(bar, "■  Stop", self._stop, bg=C["panel"], fg=C["red"], font=self.f["btn"])
@@ -1564,7 +1686,7 @@ class App:
                                    fg=C["text"], bg=C["bg"], font=self.f["body"], anchor="w")
         self.status_lbl.pack(side="left", fill="x")
         self.started = time.monotonic()
-        self.running = True
+        self.running = old is None
         self._tick()
         self.progress = ttk.Progressbar(status, mode="indeterminate", style="Gold.Horizontal.TProgressbar")
         self.progress.pack(fill="x", pady=(self.px(6), 0))
@@ -1586,6 +1708,50 @@ class App:
         self.tabs.add(term_wrap, text="Terminal")
         self.results_tab = tk.Frame(self.tabs, bg=C["bg"])
         self.tabs.add(self.results_tab, text="Results", state="disabled")
+        self.result_lists: list[ScrollFrame] = []
+        self.term.tag_configure("all", rmargin=self.px(190))  # so nothing gets under Zest
+        self._zest_here("loading", self._zest_at_results)
+        self.tabs.bind("<<NotebookTabChanged>>", self._zest_moves)
+        back_width = self.back_btn.winfo_reqwidth()
+
+        def fit_title(_event=None) -> None:
+            """Room for the buttons, and for Zest."""
+            others = sum(b.winfo_reqwidth() for b in (self.excel_btn, self.stop_btn)) + back_width
+            text, room = title, bar.winfo_width() - others - self.px(150)
+            bar.title.configure(text=text)
+            while bar.title.winfo_reqwidth() > room > 0 and len(text) > 12:
+                text = text[:-2].rstrip("…, ") + "…"
+                bar.title.configure(text=text)
+        bar.bind("<Configure>", fit_title)
+        self.tabs.bind("<Configure>", self._zest_moves)
+        if old:
+            for line, tag in old.lines:
+                self._write(line, tag)
+            self._show_outcome(old)
+
+    def _add_results(self, scroll: ScrollFrame) -> None:
+        self.result_lists.append(scroll)
+        for event in ("<Map>", "<Configure>"):
+            scroll.canvas.bind(event, self._zest_moves, add="+")
+
+    def _zest_at_results(self, mood: str) -> tuple[int, str, tuple]:
+        """In the corner of the terminal, next to the results if they leave room, or else in the bar at the top."""
+        px = self.px
+        if self.term.winfo_viewable():
+            if self.term.winfo_height() >= px(180):
+                return px({"ready": 150, "calm": 90}.get(mood, 116)), C["term_bg"], (
+                    ("in_", self.term), ("relx", 1.0), ("rely", 1.0), ("x", -px(14)), ("y", -px(10)), ("anchor", "se"))
+        else:
+            shown = next((x for x in self.result_lists if x.canvas.winfo_viewable()), None)
+            if shown is None:  # they're about to come: she looks again then
+                return 0, "", ()
+            area = shown.canvas
+            if area.winfo_width() - shown.inner.winfo_reqwidth() >= px(150) and area.winfo_height() >= px(170):
+                return px({"ready": 150, "calm": 90}.get(mood, 104)), C["panel"], (
+                    ("in_", area), ("relx", 1.0), ("rely", 1.0), ("x", -px(12)), ("y", -px(8)), ("anchor", "se"))
+        if mood == "ready":  # too small for a jump
+            self.root.after_idle(lambda: self.page_mood == "ready" and self._zest_feels("calm"))
+        return px(44), C["panel"], (("in_", self.excel_btn), ("relx", 0.0), ("rely", 0.5), ("x", -px(8)), ("y", 0), ("anchor", "e"))
 
     _PROGRESS = re.compile(r"^\[(\d+)/(\d+)\]")
 
@@ -1602,12 +1768,9 @@ class App:
                 tag = "head"
             elif "recognized" in low or line.startswith("u.gg is showing"):
                 tag = "ok"
-        at_bottom = self.term.yview()[1] > 0.98
-        self.term.configure(state="normal")
-        self.term.insert("end", line + "\n", (tag,) if tag else ())
-        self.term.configure(state="disabled")
-        if at_bottom:
-            self.term.see("end")
+        if self.run_shown:
+            self.run_shown.lines.append((line, tag))
+        self._write(line, tag)
 
         m = self._PROGRESS.match(line)
         if m:
@@ -1617,6 +1780,15 @@ class App:
                 self.progress.configure(mode="determinate")
             self.progress.configure(maximum=total, value=done)
             self.status_lbl.configure(text=f"Downloading from u.gg…  {done} of {total}")
+
+    def _write(self, line: str, tag: str | None) -> None:
+        """A line in the terminal."""
+        at_bottom = self.term.yview()[1] > 0.98
+        self.term.configure(state="normal")
+        self.term.insert("end", line + "\n", ("all", tag) if tag else ("all",))
+        self.term.configure(state="disabled")
+        if at_bottom:
+            self.term.see("end")
 
     def _tick(self) -> None:
         """The time next to the progress bar, every second while a job is running."""
@@ -1647,18 +1819,23 @@ class App:
     def _job_done(self, code: int, collect: dict, stopped: bool) -> None:
         self.job = None
         self.running = False
-        if not hasattr(self, "progress") or not self.progress.winfo_exists():
+        if not hasattr(self, "progress") or not self.progress.winfo_exists() or not self.run_shown:
             return
+        if not stopped and self.opt_vars["sound"].get():
+            play_chime("done" if collect else "error", fallback=self.root.bell)
+        self.run_shown.outcome, self.run_shown.took = (code, collect, stopped), fmt_duration(time.monotonic() - self.started)
+        self._show_outcome(self.run_shown)
+
+    def _show_outcome(self, run: Run) -> None:
+        _code, collect, stopped = run.outcome or (1, {}, True)
         self.progress.stop()
         self.progress.configure(mode="determinate", maximum=1, value=1 if collect else 0)
         self.back_btn.set_enabled(True)
         self.stop_btn.set_enabled(False)
         self.excel_path = collect.get("excel")
         self.excel_btn.set_enabled(bool(self.excel_path))
-        if not stopped and self.opt_vars["sound"].get():
-            play_chime("done" if collect else "error", fallback=self.root.bell)
-        took = fmt_duration(time.monotonic() - self.started)
-        self.time_lbl.configure(text=f"Stopped after {took}" if stopped else f"Finished in {took}")
+        self.time_lbl.configure(text=f"Stopped after {run.took}" if stopped else f"Finished in {run.took}")
+        self._zest_feels("ready" if collect and not stopped else "calm")
         if stopped:
             self.status_lbl.configure(text="Stopped.", fg=C["yellow"])
             return
@@ -1739,6 +1916,7 @@ class App:
         if len(results) > 1:
             nb = ttk.Notebook(holder)
             nb.pack(fill="both", expand=True)
+            nb.bind("<<NotebookTabChanged>>", self._zest_moves)
         for result in results:
             page = tk.Frame(nb if len(results) > 1 else holder, bg=C["bg"])
             if len(results) > 1:
@@ -1761,6 +1939,7 @@ class App:
             reliable, thin = rank_counters(result.matchups, min_matches)
             scroll = ScrollFrame(page, bg=C["panel"])
             scroll.pack(fill="both", expand=True, pady=(self.px(8), 0))
+            self._add_results(scroll)
             grid = scroll.inner
             for col, (label, anchor) in enumerate((("#", "e"), ("", "w"), ("Champion", "w"), ("Win rate", "w"),
                                                    ("", "e"), ("Games", "e"), ("Rating", ""))):
@@ -1845,6 +2024,7 @@ class App:
 
         scroll = ScrollFrame(page, bg=C["panel"])
         scroll.pack(fill="both", expand=True, pady=(self.px(8), 0))
+        self._add_results(scroll)
         grid = scroll.inner
         pad = {"padx": self.px(3), "pady": self.px(2)}
 
