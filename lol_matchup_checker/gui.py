@@ -1070,9 +1070,9 @@ class App:
         if logo is not None:
             self._home_logo = logo.subsample(2) if self.scale < 1.5 else logo  # 128 px, 256 on high-DPI
             tk.Label(wrap, image=self._home_logo, bg=C["bg"]).pack(pady=(0, self.px(10)))
-        tk.Label(wrap, text="LoL MATCHUP CHECKER", font=self.f["title"], fg=C["gold"], bg=C["bg"]).pack()
         from . import __version__
-        tk.Label(wrap, text=f"v{__version__}  ·  data from u.gg  ·  icons from Riot Data Dragon", font=self.f["body"],
+        tk.Label(wrap, text=f"LOL MATCHUP CHECKER | v{__version__}", font=self.f["title"], fg=C["gold"], bg=C["bg"]).pack()
+        tk.Label(wrap, text="Free   ·   No Ads  ·  Open Source", font=self.f["body"],
                  fg=C["muted"], bg=C["bg"]).pack(pady=(self.px(4), 0))
         self.update_link = tk.Label(wrap, font=self.f["btn"], fg=C["gold"], bg=C["bg"])
         self.update_link.pack(pady=(self.px(2), self.px(14)))
