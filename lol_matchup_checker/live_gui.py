@@ -818,7 +818,8 @@ class LiveScreen:
         self.split: bool | None = None
         self.tight = False  # no room for a time next to a summoner spell
         self.right_height = self.px(460)
-        self.time_fonts: dict[int, tuple] = {}
+        self.time_fonts = self.app.time_fonts
+        self.kind = ""  # what the screen shows: that decides how much room there is
         self.room, self.narrow = 12, False  # lines of the counter list that fit; little width: leave out what matters least
         self.zest = Zest(self)
         self.right.widget.bind("<Configure>", self._resized)
@@ -838,14 +839,45 @@ class LiveScreen:
 
     def _resized(self, event) -> None:
         self.zest.look_around()
-        room, self.right_height = max(1, (event.height - self.px(92)) // self.px(34)), event.height
-        narrow = event.width < self.px(500)
-        old = [self.sig.pop("counters", None)] if room != self.room else []
-        if narrow != self.narrow:
-            old += [self.sig.pop(part, None) for part in ("results", "counters", "header")]
-        self.room, self.narrow, self.tight = room, narrow, event.width < self.px(535)
-        if any(old) or self.sig.keys() & {"runes", "build", "teams"}:
+        self._measured(event.width, event.height)
+
+    def _measured(self, width: int, height: int) -> None:
+        sizes = max(1, (height - self.px(92)) // self.px(34)), width < self.px(500), width < self.px(535), height
+        if len(self.app.live_sizes) > 100:  # (the window's border is being dragged)
+            self.app.live_sizes.clear()
+        self.app.live_sizes[self._size_key()] = sizes
+        if self._take_sizes(sizes) and self.sig:
             self.app.root.after_idle(lambda: self.app.live_screen is self and self.redraw())
+
+    def _size_key(self) -> tuple:
+        return self.kind, self.app.screen.winfo_width(), self.app.screen.winfo_height()
+
+    def _take_sizes(self, sizes: tuple) -> bool:
+        """How big the card on the right is. True if that's new."""
+        room, narrow, tight, height = sizes
+        if sizes == (self.room, self.narrow, self.tight, self.right_height):
+            return False
+        if room != self.room:
+            self.sig.pop("counters", None)
+        if narrow != self.narrow:
+            for part in ("results", "counters", "header"):
+                self.sig.pop(part, None)
+        self.room, self.narrow, self.tight, self.right_height = sizes
+        return True
+
+    def _expect(self, kind: str) -> None:
+        """This is shown now. If it was before, in a window of this size, it's known how much room there will be: then
+        nothing has to be drawn a second time once everything has its place."""
+        if kind != self.kind:
+            self.kind = kind
+            sizes = self.app.live_sizes.get(self._size_key())
+            if sizes and self._take_sizes(sizes):
+                self.app.root.after(30, self._check_sizes)
+
+    def _check_sizes(self) -> None:
+        """Was that right? (If the card didn't change its size at all, nobody would say so.)"""
+        if self.app.live_screen is self and self.right.widget.winfo_width() > 1:
+            self._measured(self.right.widget.winfo_width(), self.right.widget.winfo_height())
 
     def zest_spot(self, mood: str) -> tuple[int, str, tuple]:
         """Where there's room for Zest: (her height, the color behind her, where to put her). As big as fits: in the middle
@@ -923,7 +955,9 @@ class LiveScreen:
         """How big the portraits in the team strips can be, so that five of them fit next to their summoner spells."""
         px = self.px
         width = self.teams.widget.master.winfo_width()
-        if width <= 1:  # not on the screen yet
+        if width <= 1:  # not on the screen yet: this is how wide it will be
+            width = self.app.screen.winfo_width() - 2 * px(16)
+        if width <= 1:
             return SMALLEST_PORTRAIT
         room = ((width / 2 - px(5) - px(18)) / 5 - px(14)) / 1.5  # (the spells are half as big)
         return min(biggest, max(SMALLEST_PORTRAIT, int(room * 100 / px(100)) // 4 * 4))
@@ -1231,6 +1265,7 @@ class LiveScreen:
         lane, source = s.lane()
         situation = s.situation()
         if situation:
+            self._expect("game")
             state = s.build(situation)
             if self._changed("build", self.build_view.key(state, situation)):
                 for part in ("results", "teams", "counters", "bans", "runes"):
@@ -1261,6 +1296,7 @@ class LiveScreen:
                                                enemy, s.chosen_enemy, bool(d and d.ranking), self.portrait(52))
         new_enemy = bool(enemy and enemy != s.shown_enemy and at)
         runes = s.rune_state()
+        self._expect("runes" if runes else f"draft {bool(ans and ans.bans)}" if s.draft else f"none {bool(enemy)}")
         self._halves(bool(s.draft or enemy))
         if runes:
             if self._changed("runes", self.rune_view.key(runes, ans)):

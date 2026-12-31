@@ -35,6 +35,30 @@ def selftest() -> int:
     check("icons (Pillow)", lambda: __import__("PIL").__version__)
     check("badge letters", lambda: __import__("PIL.ImageFont", fromlist=["x"]).load_default(20).getlength("S") > 0 or 1 / 0)
 
+    def window():
+        """A real window (only for a moment) with text, a picture and the list's scrollbar."""
+        import io
+        import tkinter as tk
+        from tkinter import ttk
+
+        from PIL import ImageTk
+        from PIL.WebPImagePlugin import WebPImageFile
+
+        from lol_matchup_checker.gui import asset
+
+        root = tk.Tk()
+        try:
+            root.attributes("-alpha", 0.0)
+            ttk.Style(root).theme_use("clam")
+            photo = ImageTk.PhotoImage(WebPImageFile(io.BytesIO(asset("home-sit.webp").read_bytes())).convert("RGBA"), master=root)
+            for part in (tk.Label(root, image=photo), tk.Label(root, text="Łódź 한국 ⚙"), ttk.Scrollbar(root), tk.Entry(root)):
+                part.pack()
+            root.update()
+            return f"{photo.width()}x{photo.height()}, Tk {root.tk.call('info', 'patchlevel')}, {root.tk.call('encoding', 'system')}"
+        finally:
+            root.destroy()
+
+    check("window and pictures", window)
     if sys.platform == "win32":
         check("tray", lambda: __import__("pystray").Icon.__module__)
     check("Zest", lambda: __import__("PIL.WebPImagePlugin", fromlist=["x"]).WebPImageFile(

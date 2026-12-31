@@ -104,7 +104,7 @@ class BuildView(CardView):
     def __init__(self, screen):
         super().__init__(screen)
         self.tip = Popup(self.px)
-        self.heights: dict[str, int] = {}
+        self.heights = self.app.font_heights
         self.thrown_at = 0.0
 
     def key(self, state, situation: Situation) -> tuple:

@@ -33,7 +33,7 @@ from .data import CHAMP_ALIASES, app_data_dir, champion_slug, normalize_patch
 from . import single
 from .models import NA
 from .ugg_data import EMERALD_PLUS, RANK_LABELS, RANK_URLS, RANKS
-from .window import WindowMemory, monitors, on_screen, spot_below
+from .window import WindowMemory, bind_window, monitors, on_screen, spot_below
 
 # Not imported here on purpose: urllib, curl_cffi, Pillow, the Excel library, the tray. They're only
 # loaded when needed, so the window shows up sooner (tests/test_startup.py keeps it that way).
@@ -428,6 +428,108 @@ class ScrollFrame(tk.Frame):
         self.canvas.yview_moveto(0)
 
 
+class ChampionGrid:
+    """All champions to click on. Drawn on one canvas: a widget for each of the 170 icons, names and frames took most
+    of a second to make every time the page opened."""
+
+    def __init__(self, app, parent: tk.Misc, champions: list[dict], clicked: Callable[[str], None]):
+        self.app, self.clicked, px = app, clicked, app.px
+        self.size, self.pad, self.gap = app._tile_size(), px(3), px(4)
+        font = tkfont.Font(root=app.root, font=app.f["small"])
+        # as big as labels with an icon and with a name would be
+        icon, name = tk.Label(parent, width=self.size, height=self.size, bd=0, image=app.icons.blank(1)), tk.Label(parent, text="Mm", font=font)
+        self.icon_size, self.line = icon.winfo_reqwidth(), name.winfo_reqheight()
+        more = name.winfo_reqwidth() - font.measure("Mm")
+        self.text = {c["name"]: c["name"] if len(c["name"]) <= 11 else c["name"][:10] + "…" for c in champions}
+        widths = app.name_widths  # (measured while the label still has the font: without one, Tk loads it anew each time)
+        for text in self.text.values():
+            if text not in widths:
+                widths[text] = font.measure(text) + more
+        icon.destroy(), name.destroy()
+        self.wide = {name: max(self.icon_size, widths[text]) for name, text in self.text.items()}
+        self.cell = max(self.size, *(widths[text] for text in self.text.values())) + px(14)
+        self.high = self.icon_size + px(2) + self.line + 2 * self.pad
+        self.canvas = tk.Canvas(parent, bg=C["panel"], highlightthickness=0, bd=0, width=1, height=1)
+        self.canvas.pack(fill="x")
+        self.canvas.bind("<Motion>", lambda e: self._point(self.at(e.x, e.y)))
+        self.canvas.bind("<Leave>", lambda e: self._point(None))
+        self.canvas.bind("<Button-1>", self._click)
+        self.shown: list[str] = []
+        self.cols, self.hover = 1, None
+        self.items: dict[str, tuple[int, int, int]] = {}  # name -> (frame, name, picture) on the canvas
+
+    def show(self, names: list[str], cols: int) -> None:
+        """These ones, with so many in a row."""
+        c, px, app = self.canvas, self.app.px, self.app
+        if (names, cols) == (self.shown, self.cols) and self.items:
+            return
+        c.delete("all")
+        self.items, self.shown, self.cols, self.hover = {}, names, cols, None
+        row = self.high + 2 * self.gap
+        for i, name in enumerate(names):
+            middle, top = (i % cols) * self.cell + self.cell // 2, (i // cols) * row + self.gap
+            half, y = (self.wide[name] + 2 * self.pad) // 2, top + self.pad
+            left = middle - self.icon_size // 2
+            frame = c.create_rectangle(middle - half, top, middle - half + self.wide[name] + 2 * self.pad, top + self.high, width=0)
+            c.create_rectangle(left, y, left + self.icon_size, y + self.icon_size, width=0, fill=C["card"])
+            photo = app.icons.get(name, self.size)
+            spot = left + self.icon_size // 2, y + self.icon_size // 2
+            picture = (c.create_image(*spot, image=photo) if photo else
+                       c.create_text(*spot, text=name[:2], font=app.f["h2"], fill=C["muted"]))
+            text = c.create_text(middle, y + self.icon_size + px(2) + self.line // 2, text=self.text[name], font=app.f["small"])
+            self.items[name] = frame, text, picture
+            self.paint(name)
+        c.configure(height=max(1, -(-len(names) // cols) * row))
+
+    def paint(self, name: str) -> None:
+        if name in self.items:
+            frame, text, _picture = self.items[name]
+            chosen, on = name in self.app.selected, name == self.hover
+            self.canvas.itemconfigure(frame, fill=C["gold"] if chosen else C["hover"] if on else C["panel"])
+            self.canvas.itemconfigure(text, fill="#10151a" if chosen else C["text"] if on else C["muted"])
+
+    def icon_came(self, name: str) -> None:
+        photo = self.app.icons.get(name, self.size) if name in self.items else None
+        if photo is None:
+            return
+        frame, text, picture = self.items[name]
+        if self.canvas.type(picture) == "text":
+            spot = self.canvas.coords(picture)
+            self.canvas.delete(picture)
+            self.items[name] = frame, text, self.canvas.create_image(*spot, image=photo)
+        else:
+            self.canvas.itemconfigure(picture, image=photo)
+
+    def at(self, x: int, y: int) -> str | None:
+        """Whose picture or name is there?"""
+        col, row = x // self.cell, y // (self.high + 2 * self.gap)
+        i = row * self.cols + col
+        if not (0 <= col < self.cols and 0 <= i < len(self.shown)):
+            return None
+        name, top = self.shown[i], y % (self.high + 2 * self.gap) - self.gap
+        inside = abs(x - col * self.cell - self.cell // 2) <= self.wide[name] // 2 + self.pad and 0 <= top < self.high
+        return name if inside else None
+
+    def follow(self) -> None:
+        """The list was scrolled under the mouse."""
+        if self.hover:
+            x, y = self.canvas.winfo_pointerxy()
+            self._point(self.at(x - self.canvas.winfo_rootx(), y - self.canvas.winfo_rooty()))
+
+    def _click(self, event) -> None:
+        name = self.at(event.x, event.y)
+        if name:
+            self.clicked(name)
+
+    def _point(self, name: str | None) -> None:
+        if name != self.hover:
+            before, self.hover = self.hover, name
+            for n in (before, name):
+                if n:
+                    self.paint(n)
+            self.canvas.configure(cursor="hand2" if name else "")
+
+
 class Popup:
     """A small box next to something while the mouse is on it. fill(box) puts the content into it."""
 
@@ -717,7 +819,11 @@ class App:
         self.rank_var = tk.StringVar(value=rank if rank in RANK_LABELS else "auto")  # auto: your own rank
         self.in_tray = tk.BooleanVar(value=bool(self.settings.data.get("tray")))
         self._load_remembered()
-        self.tiles: dict[str, dict] = {}
+        self.grid: ChampionGrid | None = None  # on the pages where you pick champions
+        self.name_widths: dict[str, int] = {}  # how wide the names in it are
+        self.font_heights: dict[str, int] = {}  # what the live screen has worked out, for the next time it opens
+        self.time_fonts: dict[int, tuple] = {}
+        self.live_sizes: dict[tuple, tuple] = {}
         self.scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
 
         families = set(tkfont.families())
@@ -728,6 +834,10 @@ class App:
             "small": (ui, 9), "btn": (ui, 10, "bold"), "big": (ui, 13, "bold"), "mono": (mono, 9),
             "cell": (ui, 9, "bold"),
         }
+        # Tk forgets a font once nothing uses it, and loading it again takes a while. These labels are never shown: with
+        # them every font stays loaded. (Also Tk's own ones: it loads them for each label first, whatever font it gets.)
+        self._fonts = [tk.Label(root, font=font) for font in (
+            "TkDefaultFont", "TkTextFont", "TkFixedFont", "TkMenuFont", *self.f.values(), (ui, 9, "underline"), (ui, 34), (ui, 7, "bold"))]
 
         root.title(single.TITLE)
         root.configure(bg=C["bg"])
@@ -755,7 +865,7 @@ class App:
         if self.settings.data.get("live", {}).get("on_top"):
             root.attributes("-topmost", True)
         root.bind(NEWS, lambda e: self._look())
-        root.bind("<Map>", self._on_screen_again)
+        bind_window(root, "<Map>", self._on_screen_again)
         root.after(10, self._poll)
         root.after(300, self.follow_league)  # after the window is up, so it doesn't slow the start down
         from .update_gui import Updates
@@ -768,9 +878,8 @@ class App:
                 root.after(800, self._start_tray)
         root.protocol("WM_DELETE_WINDOW", self._on_close)
 
-    def _on_screen_again(self, event) -> None:
-        if event.widget is self.root:
-            self.root.after(50, self._wake_zest)  # what's in the window comes a moment later
+    def _on_screen_again(self, _event=None) -> None:
+        self.root.after(50, self._wake_zest)  # what's in the window comes a moment later
 
     def _wake_zest(self) -> None:
         if self.live_screen:
@@ -817,7 +926,7 @@ class App:
         self.home_zest = self.home_logo = None
         for w in self.screen.winfo_children():
             w.destroy()
-        self.tiles = {}
+        self.grid = None
         self._support_footer()
 
     def _support_footer(self) -> None:
@@ -894,7 +1003,6 @@ class App:
                         for w in self.grid_frame.winfo_children():
                             if w is not self.grid_status:
                                 w.destroy()  # a newer list replaces the saved one
-                        self.tiles = {}
                         self._build_tiles()
                 elif kind == "catalog_error":
                     self.root.after(30_000, self.catalog.start)  # e.g. started with Windows, before the internet was there
@@ -903,9 +1011,8 @@ class App:
                         self.grid_status.configure(text=event[1] + " Check your internet connection and restart.")
                 elif kind == "icon":
                     self.icons.add(event[1], event[2])
-                    tile = self.tiles.get(event[1])
-                    if tile:
-                        self._set_tile_icon(tile)
+                    if self.grid:
+                        self.grid.icon_came(event[1])
                 elif kind == "icons_done":
                     if self.live_screen:
                         self.live_screen.icons_ready()
@@ -1225,7 +1332,7 @@ class App:
                                     fg=C["muted"], bg=C["panel"], font=self.f["body"])
         self.grid_status.grid(row=0, column=0, padx=self.px(20), pady=self.px(20))
         self.grid_scroll.canvas.bind("<Configure>", self._on_grid_resize, add="+")
-        self._cols, self._cell = 0, self._tile_size() + self.px(14)
+        self.grid_frame.bind("<Configure>", lambda e: self.grid and self.grid.follow(), add="+")
         if self.champions:
             self._build_tiles()
 
@@ -1303,52 +1410,14 @@ class App:
 
     def _build_tiles(self) -> None:
         self.grid_status.grid_forget()
-        size = self._tile_size()
-        for champ in self.champions:
-            name = champ["name"]
-            frame = tk.Frame(self.grid_frame, bg=C["panel"], cursor="hand2", padx=self.px(3), pady=self.px(3))
-            img_lbl = tk.Label(frame, bg=C["card"], width=size, height=size, bd=0)
-            # a 1x1 transparent image makes width/height count in pixels before the icon arrives
-            img_lbl._blank = tk.PhotoImage(width=1, height=1)
-            img_lbl.configure(image=img_lbl._blank, text=name[:2], compound="center", fg=C["muted"], font=self.f["h2"])
-            img_lbl.pack()
-            txt = tk.Label(frame, text=name if len(name) <= 11 else name[:10] + "…", bg=C["panel"], fg=C["muted"],
-                           font=self.f["small"])
-            txt.pack(pady=(self.px(2), 0))
-            tile = {"name": name, "frame": frame, "img": img_lbl, "txt": txt}
-            for w in (frame, img_lbl, txt):
-                w.bind("<Button-1>", lambda e, n=name: self._toggle(n))
-                w.bind("<Enter>", lambda e, t=tile: self._hover_tile(t, True))
-                w.bind("<Leave>", lambda e, t=tile: self._hover_tile(t, False))
-            self.tiles[name] = tile
-            self._set_tile_icon(tile)
-            self._paint_tile(tile)
-        self._cols = 0
-        self._cell = max(size, *(t["txt"].winfo_reqwidth() for t in self.tiles.values())) + self.px(14)
+        self.grid = ChampionGrid(self, self.grid_frame, self.champions, self._toggle)
         self._on_grid_resize()
 
-    def _set_tile_icon(self, tile) -> None:
-        photo = self.icons.get(tile["name"], self._tile_size())
-        if photo is not None:
-            tile["img"].configure(image=photo, text="")
-
-    def _paint_tile(self, tile, hover=False) -> None:
-        sel = tile["name"] in self.selected
-        bg = C["gold"] if sel else (C["hover"] if hover else C["panel"])
-        tile["frame"].configure(bg=bg)
-        tile["txt"].configure(bg=bg, fg="#10151a" if sel else (C["text"] if hover else C["muted"]))
-
-    def _hover_tile(self, tile, on: bool) -> None:
-        self._paint_tile(tile, on)
-
     def _on_grid_resize(self, event=None) -> None:
-        width = event.width if event else self.grid_scroll.canvas.winfo_width()
-        cols = max(1, width // self._cell)
-        if cols != self._cols:
-            for col in range(max(cols, self._cols)):  # equal widths, or the last column gets cut off
-                self.grid_frame.grid_columnconfigure(col, minsize=self._cell if col < cols else 0)
-            self._cols = cols
-            self._filter_tiles()
+        if self.grid:
+            width = event.width if event else self.grid_scroll.canvas.winfo_width()
+            if width > 1:  # else it isn't on the screen yet
+                self._filter_tiles(max(1, width // self.grid.cell))
 
     def _visible(self) -> list[str]:
         q = champion_slug(self.search.get()) if hasattr(self, "search") else ""
@@ -1356,18 +1425,13 @@ class App:
         return [c["name"] for c in self.champions
                 if not q or q in champion_slug(c["name"]) or (alias and c["name"] == alias)]
 
-    def _filter_tiles(self) -> None:
-        if not self.tiles:
+    def _filter_tiles(self, cols: int = 0) -> None:
+        if not self.grid:
             return
-        visible = self._visible()
-        shown = set(visible)
-        for name, tile in self.tiles.items():
-            if name not in shown:
-                tile["frame"].grid_forget()
-        cols = max(1, self._cols)
-        for i, name in enumerate(visible):
-            self.tiles[name]["frame"].grid(row=i // cols, column=i % cols, padx=self.px(4), pady=self.px(4))
-        self.grid_scroll.to_top()
+        before = self.grid.shown, self.grid.cols
+        self.grid.show(self._visible(), cols or self.grid.cols)
+        if (self.grid.shown, self.grid.cols) != before:
+            self.grid_scroll.to_top()
 
     def _search_enter(self) -> None:
         visible = self._visible()
@@ -1380,9 +1444,8 @@ class App:
             self.selected.remove(name)
         else:
             self.selected.append(name)
-        tile = self.tiles.get(name)
-        if tile:
-            self._paint_tile(tile)
+        if self.grid:
+            self.grid.paint(name)
         self._refresh_selection()
 
     def _refresh_selection(self) -> None:
@@ -1419,8 +1482,8 @@ class App:
         names = list(self.selected)
         self.selected.clear()
         for n in names:
-            if n in self.tiles:
-                self._paint_tile(self.tiles[n])
+            if self.grid:
+                self.grid.paint(n)
         self._refresh_selection()
 
     def _ready(self) -> tuple[bool, str]:

@@ -26,6 +26,7 @@ class Node:
     def __init__(self, parent: Node | Sheet, make: Callable[[tk.Misc, Node], tk.Widget], key=None, **cfg):
         self.make, self.key, self.cfg = make, (type(self), make if key is None else key), cfg
         self.children: list[Node] = []
+        self._shape: tuple | None = None
         self.manager, self.where = "", {}
         self.columns: dict[int, dict] = {}
         self.behind = False  # lies under everything else in the same place
@@ -79,8 +80,11 @@ class Node:
         return next((c.manager for c in self.children if c.manager != "place"), "")
 
     def shape(self) -> tuple:
-        cell = (self.where["row"], self.where["column"]) if self.manager == "grid" else ()
-        return self.key, self.manager, cell, tuple(c.shape() for c in self.children)
+        """Compared often, but it doesn't change any more once it's described: worked out only once."""
+        if self._shape is None:
+            cell = (self.where["row"], self.where["column"]) if self.manager == "grid" else ()
+            self._shape = self.key, self.manager, cell, tuple(c.shape() for c in self.children)
+        return self._shape
 
     def create(self, parent: tk.Misc, before: Node | None) -> None:
         self.widget = self.make(parent, self)

@@ -17,6 +17,7 @@ Rect = tuple[int, int, int, int]  # left, top, right, bottom
 TITLE_BAR = 40  # height of the strip you need to be able to grab
 GRAB = 120  # and how much of its width has to be on a monitor
 SAVE_DELAY_MS = 600
+WINDOW_TAG = "PeelWindow"  # see bind_window
 
 _GEOMETRY = re.compile(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)$")
 
@@ -115,6 +116,14 @@ def _windows_monitors() -> list[Rect]:
     return out
 
 
+def bind_window(root: tk.Tk, event: str, handler: Callable) -> None:
+    """For events of the window itself. With root.bind() they'd also come from every single thing in it: more than a
+    thousand calls whenever a page opens."""
+    if WINDOW_TAG not in root.bindtags():
+        root.bindtags((WINDOW_TAG, *root.bindtags()))
+    root.bind_class(WINDOW_TAG, event, handler, add="+")
+
+
 class WindowMemory:
     """Puts the window back where it was and saves its place whenever it's moved or resized."""
 
@@ -134,7 +143,7 @@ class WindowMemory:
             self.maximize_later = bool(self.place.get("maximized"))
             if self.root.state() != "withdrawn":
                 self.shown()
-        self.root.bind("<Configure>", self._moved, add="+")
+        bind_window(self.root, "<Configure>", self._moved)
 
     def shown(self) -> None:
         """The window is on the screen now (it may have started hidden in the tray)."""
@@ -152,9 +161,7 @@ class WindowMemory:
             except tk.TclError:
                 pass
 
-    def _moved(self, event) -> None:
-        if event.widget is not self.root:
-            return
+    def _moved(self, _event=None) -> None:
         if self._job:
             self.root.after_cancel(self._job)
         self._job = self.root.after(SAVE_DELAY_MS, self.remember)  # once you stop dragging
