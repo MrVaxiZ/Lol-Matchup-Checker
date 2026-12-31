@@ -189,6 +189,13 @@ def test_zest_covers_nothing(pages, size):
     label, title = her(pages).label, pages.back_btn.master.title
     assert title.winfo_rootx() + title.winfo_width() <= label.winfo_rootx() + 2 and title.cget("text").startswith("Matchups: Champion 0")
     assert label.winfo_rootx() + label.winfo_width() <= pages.excel_btn.winfo_rootx()
+    bar = pages.excel_btn.master  # it's lower on Windows: she has to fit in
+    bar.pack_propagate(False)
+    bar.configure(height=36)
+    settle(pages, lambda: bar.winfo_height() == 36)
+    her(pages).look_around()
+    settle(pages, lambda: her(pages).label.winfo_height() <= 36)
+    assert 20 < her(pages).label.winfo_height() <= 36
     pages.root.geometry(before)
     settle(pages, lambda: pages.root.winfo_width() == int(before.split("x")[0]))
 

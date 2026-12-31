@@ -902,9 +902,10 @@ class LiveScreen:
                 n.where.get("side") == "bottom" or n.where.get("expand") for n in self.right.shown):
             return px(80 if mood == "calm" else ZEST_CORNER), C["panel"], (("in_", right), ("relx", 1.0), ("rely", 1.0), ("x", -px(14)), ("y", -px(8)), ("anchor", "se"))
         gap = self.refresh_btn.winfo_x() - self.status_lbl.winfo_x() - self.status_lbl.winfo_reqwidth()
-        if gap < px(100):
+        bar = self.refresh_btn.master.winfo_height()  # with Windows' font it's lower than she'd like
+        if gap < px(100) or bar < px(20):
             return 0, "", ()
-        return px(ZEST_BAR), C["panel"], (("in_", self.refresh_btn), ("relx", 0.0), ("rely", 0.5), ("x", -px(12)), ("y", 0), ("anchor", "e"))
+        return min(px(ZEST_BAR), bar), C["panel"], (("in_", self.refresh_btn), ("relx", 0.0), ("rely", 0.5), ("x", -px(12)), ("y", 0), ("anchor", "e"))
 
     def _show_setup(self, on: bool) -> None:
         if on != self.setup_shown:

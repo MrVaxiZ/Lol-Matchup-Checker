@@ -1751,7 +1751,7 @@ class App:
                     ("in_", area), ("relx", 1.0), ("rely", 1.0), ("x", -px(12)), ("y", -px(8)), ("anchor", "se"))
         if mood == "ready":  # too small for a jump
             self.root.after_idle(lambda: self.page_mood == "ready" and self._zest_feels("calm"))
-        return px(44), C["panel"], (("in_", self.excel_btn), ("relx", 0.0), ("rely", 0.5), ("x", -px(8)), ("y", 0), ("anchor", "e"))
+        return min(px(44), self.excel_btn.master.winfo_height()), C["panel"], (("in_", self.excel_btn), ("relx", 0.0), ("rely", 0.5), ("x", -px(8)), ("y", 0), ("anchor", "e"))
 
     _PROGRESS = re.compile(r"^\[(\d+)/(\d+)\]")
 

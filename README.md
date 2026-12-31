@@ -17,6 +17,12 @@
   &nbsp;·&nbsp; <a href="#-faq">FAQ</a>
 </p>
 
+<p align="center">
+  <img src="docs/champ-select.webp" width="850" alt="Champ select in Peel: a ban suggestion, the best pick as soon as the opponent locks in, then the runes, imported into League with one click">
+</p>
+
+<p align="center"><sub>The recordings here show a pretend game. The win rates are u.gg's from patch 26.24; the other numbers are examples.</sub></p>
+
 ---
 
 <p align="center">
@@ -51,6 +57,18 @@ No Python and nothing else to install. A full matchup sheet takes seconds: the a
 | **4. Press START** | Watch the progress and the log. **Stop** cancels the run. |
 | **5. Read the results** | Click a grade like **S** to highlight only those; click it again to show all. **Open Excel** opens the saved file. |
 
+**Find counters**
+
+<p align="center">
+  <img src="docs/find-counters.webp" width="850" alt="Find counters: search for Darius, press START and see who beats him, best first">
+</p>
+
+**Matchup sheet**
+
+<p align="center">
+  <img src="docs/matchup-sheet.webp" width="850" alt="Matchup sheet: five champions against every top laner, filtered by grade and by enemy">
+</p>
+
 **Back and forward:** the side buttons of your mouse (4 and 5) go back to the page you were on and forward again, like in a browser. Your last results are kept too.
 
 ### ◉ Live champ select
@@ -58,6 +76,12 @@ No Python and nothing else to install. A full matchup sheet takes seconds: the a
 Open **Live champ select** and leave the app running next to League. It connects to the League client by
 itself, sees the role you queued for or were given, and shows **your best pick from your pool** the moment
 your lane opponent locks in. You don't need to type anything.
+
+Once the game starts, it shows what to build and what you're up against:
+
+<p align="center">
+  <img src="docs/in-game.webp" width="850" alt="In game: the next item and what to buy now, the enemies' damage types, summoner spell timers and tips">
+</p>
 
 - **Your pool:** add the champions you play for each role once. The app keeps them.
 - **Who's your lane opponent?** The enemy team's roles aren't shown in champ select, so the app works them
@@ -338,6 +362,7 @@ lol_matchup_checker/
 ├── data.py       lanes, aliases, URLs, patches
 └── assets/       app icon, Zest's pictures
 packaging/        .exe build (PyInstaller spec, entry script, icon, Zest)
+docs/             the recordings on this page
 tests/            offline tests, no internet needed
 ```
 
